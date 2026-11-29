@@ -30,6 +30,18 @@ These are captures of the current application, not marketing mockups:
 - [Contribution guide](CONTRIBUTING.md)
 - [Security policy](SECURITY.md)
 
+## System requirements
+
+From the measurements in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (2026-11-29). Linux x86_64 and macOS on Apple Silicon; Apple Silicon has not been measured yet.
+
+| | Minimum | Recommended |
+|---|---|---|
+| Processor | 2 cores of a recent CPU (Piper) | 4 or more cores (needed for smooth Kokoro) |
+| Memory | 4 GB (Piper) | 8 GB for Kokoro; 16 GB with a local 3–4B assistant model |
+| Disk | 1 GB: the app (209 MiB), a voice (61 MB) and the audio of an open document (about 270 MB an hour) | 5 GB with Kokoro (338 MB) and a 3B assistant model (about 2 GB) |
+
+On two CPUs' worth of time with 4 GB, Piper makes speech 2.3 times faster than it is read and never makes you wait; Kokoro keeps up only just and pauses briefly now and then. The assistant is optional: a remote provider needs no extra memory, and `llama-server` with a 3B model uses about 4 GB.
+
 ## Prerequisites
 
 - Python with versions matching the available `piper-tts` and ONNX Runtime wheels. Python 3.14.4 is the environment tested for this baseline; other Python versions are not verified here.
@@ -119,7 +131,7 @@ The **llama.cpp server** provider talks to an OpenAI-compatible `llama-server` o
 ## Performance Benchmarks & Packaging
 
 - **Performance Benchmarks**: See [Benchmark Report](docs/BENCHMARKS.md) for multi-voice latency, Time to First Audio (TTFA), and Real-Time Factor (RTF) figures on CPU execution.
-- **Packaging:** The Tauri bundle is enabled and `.github/workflows/package.yml` builds, smoke-tests, and publishes installers. It has not yet completed a successful run, so no installer has been published. See [Packaging notes](docs/PACKAGING.md) and [Release process](docs/RELEASE_PROCESS.md).
+- **Packaging:** `.github/workflows/package.yml` builds, smoke-tests and publishes the installers: Linux `.deb` and AppImage, and a macOS Apple Silicon `.dmg`, each with an SBOM, since v2.0.1. Windows installers are not built yet. See [Packaging notes](docs/PACKAGING.md) and [Release process](docs/RELEASE_PROCESS.md).
 
 ```sh
 # Benchmark single voice
@@ -167,7 +179,7 @@ See [testing instructions and current evidence](docs/TESTING.md). Node.js syntax
 - The installed model and config have recorded hashes and upstream revision; runtime, model, phonemizer, and application licensing must be assessed separately before distribution.
 - Tags `v1.0.0` and `v1.0.1` exist but their GitHub releases have no installer assets. Build and test evidence is recorded in [docs/TESTING.md](docs/TESTING.md); see the dated entries there for environment-specific limitations.
 
-Sonara has a desktop development prototype, not a distributable desktop release. See [the roadmap](docs/ROADMAP.md) for the staged plan.
+Installers for Linux x86_64 and macOS Apple Silicon are published with each release; Windows is not released yet. See [the roadmap](docs/ROADMAP.md) for the staged plan.
 
 ## License status
 

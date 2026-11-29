@@ -34,7 +34,7 @@ The Windows job signs the frozen Python runtime and staged native tools, and Tau
 
 Windows packaging is currently blocked, so tag pushes and manual runs default to the `unix` target (Linux plus macOS Apple Silicon). `workflow_dispatch` requires an existing tag and builds that tag's commit; use `target=all` only after the Windows blocker below is resolved. Reruns overwrite assets (`--clobber`) and write a per-target `SHA256SUMS-<target>.txt`.
 
-Windows Poppler and Tesseract downloads are pinned and hash-checked. The pinned Tesseract installer is 5.5.3, while upstream 5.5.4 (released 2026-10-28) fixes security advisories. Update and validate this dependency before publishing Windows installers. A license inventory also remains outstanding; SBOMs are generated (`packaging/generate_sbom.py`).
+Windows Poppler and Tesseract downloads are pinned and hash-checked. The pinned Tesseract installer is 5.5.3, while upstream 5.5.4 (released 2026-10-28) fixes security advisories. Update and validate this dependency before publishing Windows installers. SBOMs are generated (`packaging/generate_sbom.py`), and the Rust crate licences are inventoried and checked (`packaging/rust_licenses.py`).
 
 ## Supported artifact matrix and limitations
 
