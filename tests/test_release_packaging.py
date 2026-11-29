@@ -116,7 +116,7 @@ class ReleasePackagingTests(unittest.TestCase):
 
     def test_runtime_build_refuses_an_environment_with_diskcache(self):
         build_runtime = load_module("sonara_build_runtime", "packaging/build_runtime.py")
-        self.assertEqual(build_runtime.REQUIRED_PACKAGES["llama-cpp-python"], "0.3.36")
+        self.assertEqual(build_runtime.REQUIRED_PACKAGES["llama-cpp-python"], "0.3.38")
         self.assertNotIn("diskcache", build_runtime.REQUIRED_PACKAGES)
         pins = dict(build_runtime.REQUIRED_PACKAGES, diskcache="5.6.3")
         from unittest.mock import patch
