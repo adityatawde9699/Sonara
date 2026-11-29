@@ -16,6 +16,10 @@
 // a display):
 //   xvfb-run -a node e2e/desktop-smoke.mjs [path/to/sonara-desktop]
 // No npm dependencies: it speaks the W3C WebDriver protocol with fetch.
+//
+// With SONARA_E2E_LLAMA_GGUF set to a GGUF model, it also starts
+// `llama-server` from PATH and asks the assistant about the document,
+// checking the answer streams into the drawer before it is complete.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -30,6 +34,7 @@ const DRIVER = `http://127.0.0.1:${DRIVER_PORT}`;
 const IDENTIFIER = JSON.parse(readFileSync(join(ROOT, "src-tauri/tauri.conf.json"), "utf8")).identifier;
 const STEP_TIMEOUT_MS = 30_000;
 const SYNTHESIS_TIMEOUT_MS = 240_000;
+const LLAMA_PORT = 18432;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -122,6 +127,7 @@ async function main() {
     stdio: ["ignore", "inherit", "inherit"],
   });
   let session;
+  let llama;
   const step = (name) => console.log(`• ${name}`);
   try {
     await waitFor("tauri-driver", async () => (await fetch(`${DRIVER}/status`)).ok);
@@ -250,12 +256,45 @@ async function main() {
     }
     console.log(`  ${storage[0].replace(/Synthesized.*?again\. /, "")}`);
 
+    const gguf = process.env.SONARA_E2E_LLAMA_GGUF;
+    if (gguf) {
+      step("streaming an assistant answer from llama-server");
+      await run(`document.querySelector(".modal-backdrop")?.click(); return true;`);
+      llama = spawn("llama-server", ["--host", "127.0.0.1", "--port", String(LLAMA_PORT), "-m", gguf, "-c", "4096"], { stdio: "ignore" });
+      await waitFor("llama-server", async () => (await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`)).ok, 120_000);
+      await run(`localStorage.setItem("sonara-llm-config-v1", JSON.stringify({
+        provider: "llama_cpp", endpoint: "http://127.0.0.1:${LLAMA_PORT}/v1", model: "local", maxTokens: 300, temperature: 0.2,
+      })); return true;`);
+      await click("button[title='Assistant']");
+      const box = await waitFor("the question box", () =>
+        webdriver("POST", `/session/${session}/element`, { using: "css selector", value: "textarea" }));
+      await webdriver("POST", `/session/${session}/element/${Object.values(box)[0]}/value`, {
+        text: "What did Piper do with this file? Answer in two sentences.",
+      });
+      await click("button[title='Send message']");
+      let partial = "";
+      const answer = await waitFor("the finished answer", async () => {
+        const state = await run(`return {
+          streaming: document.querySelector("[data-testid='streaming-answer']")?.innerText ?? "",
+          answers: [...document.querySelectorAll(".assistant-bubble-bot .bubble-body")].map((body) => body.innerText),
+          busy: Boolean(document.querySelector("button[aria-label='Stop the answer']")),
+        }`);
+        if (state.streaming && state.streaming.length > partial.length) partial = state.streaming;
+        return !state.busy && !state.streaming && state.answers.at(-1);
+      }, 180_000);
+      if (!partial) throw new Error("the answer appeared only when complete");
+      if (/Unable to complete|Error/.test(answer)) throw new Error(answer);
+      console.log(`  streamed ${partial.length} characters before the answer was complete`);
+      console.log(`  answer: ${answer.replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+
     step("checking the version 2 data layout on disk");
     checkDataLayout(appData);
     console.log("Desktop smoke test passed.");
   } finally {
     if (session) await webdriver("DELETE", `/session/${session}`).catch(() => {});
     driver.kill();
+    llama?.kill();
     rmSync(dataHome, { recursive: true, force: true });
   }
 }

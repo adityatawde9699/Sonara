@@ -577,21 +577,43 @@ export async function llmChooseModel(): Promise<string | null> {
 }
 
 /** Ask about the open document; the backend gives the worker the document itself. */
+/**
+ * Ask about the open document. With `streamId`, the answer's text also
+ * arrives as `assistant-token` events while it is written (see
+ * `onAssistantToken`); the result still holds the whole answer.
+ */
 export async function llmChat(
   config: LlmConfig,
   question: string,
-  history?: ChatMessage[]
+  history?: ChatMessage[],
+  streamId?: string
 ): Promise<LlmChatResult> {
-  return invoke<LlmChatResult>("llm_chat", { config, question, history });
+  return invoke<LlmChatResult>("llm_chat", { config, question, history, streamId });
+}
+
+/** A piece of a streamed answer. */
+export interface AssistantToken {
+  streamId: string;
+  text: string;
+}
+
+/** Listen for streamed answer text. Without the Tauri event API, nothing arrives. */
+export async function onAssistantToken(handler: (token: AssistantToken) => void): Promise<() => void> {
+  const listen = getTauriListen();
+  if (!listen) return () => {};
+  return listen("assistant-token", (event: unknown) => {
+    handler((event as { payload: AssistantToken }).payload);
+  });
 }
 
 /** Summarize the open document, or `text` when given (such as a selected passage). */
 export async function llmSummarize(
   config: LlmConfig,
   mode?: "summary" | "takeaways" | "explain_passage",
-  text?: string
+  text?: string,
+  streamId?: string
 ): Promise<LlmSummarizeResult> {
-  return invoke<LlmSummarizeResult>("llm_summarize", { config, text, mode });
+  return invoke<LlmSummarizeResult>("llm_summarize", { config, text, mode, streamId });
 }
 
 /** The error of a request stopped with `llmCancel`; see LLM_CANCELLED in llm_rpc.rs. */

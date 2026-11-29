@@ -1,12 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { AssistantDrawer } from "./AssistantDrawer";
 import * as tauri from "../lib/tauri";
+
+let tokenHandler: ((token: { streamId: string; text: string }) => void) | null = null;
 
 vi.mock("../lib/tauri", async () => {
   const actual = await vi.importActual<typeof import("../lib/tauri")>("../lib/tauri");
   return {
     ...actual,
+    onAssistantToken: vi.fn(async (handler: (token: { streamId: string; text: string }) => void) => {
+      tokenHandler = handler;
+      return () => { tokenHandler = null; };
+    }),
     loadStoredLlmConfig: vi.fn().mockReturnValue({
       provider: "ollama",
       endpoint: "http://localhost:11434/v1",
@@ -78,7 +84,9 @@ describe("AssistantDrawer component", () => {
     await waitFor(() => {
       expect(tauri.llmSummarize).toHaveBeenCalledWith(
         expect.anything(),
-        "summary"
+        "summary",
+        undefined,
+        expect.stringMatching(/^s-/)
       );
       expect(
         screen.getByText("This is an executive summary of the document.")
@@ -108,7 +116,8 @@ describe("AssistantDrawer component", () => {
       expect(tauri.llmChat).toHaveBeenCalledWith(
         expect.anything(),
         "Who is the main character?",
-        expect.any(Array)
+        expect.any(Array),
+        expect.stringMatching(/^s-/)
       );
       expect(
         screen.getByText("This is an answer from the assistant.")
@@ -176,6 +185,56 @@ describe("AssistantDrawer component", () => {
     expect(await screen.findByRole("note")).toHaveTextContent("Stopped.");
     expect(screen.queryByText(/Unable to complete request/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
+  });
+
+  it("shows the answer as it streams, then the final answer with chips", async () => {
+    let finish: (value: tauri.LlmChatResult) => void = () => {};
+    let streamId = "";
+    vi.mocked(tauri.llmChat).mockImplementationOnce((_config, _question, _history, id) => {
+      streamId = id!;
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    render(<AssistantDrawer isOpen onClose={vi.fn()} session={null} documentName="d.pdf" onOpenCitation={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText(/Ask a question/i), { target: { value: "Cost?" } });
+    fireEvent.click(screen.getByTitle("Send message"));
+    await waitFor(() => expect(tokenHandler).not.toBeNull());
+
+    act(() => {
+      tokenHandler!({ streamId, text: "It cost " });
+      tokenHandler!({ streamId: "someone-else", text: "ignored " });
+      tokenHandler!({ streamId, text: "2.4 million [Passage 2]" });
+    });
+    expect(screen.getByTestId("streaming-answer")).toHaveTextContent("It cost 2.4 million [Passage 2]");
+
+    act(() => finish({
+      ok: true,
+      answer: "It cost 2.4 million [Passage 2].",
+      citations: [{ label: "Passage 2", passageIndex: 1, page: 3, pageLabel: "page", spans: [{ blockId: "b", start: 0, end: 5 }], excerpt: "x" }],
+    }));
+    expect(await screen.findByRole("button", { name: "Show Passage 2, p. 3, in the reader" })).toBeInTheDocument();
+    expect(screen.queryByTestId("streaming-answer")).not.toBeInTheDocument();
+    expect(tokenHandler).toBeNull();
+  });
+
+  it("keeps the text written before Stop", async () => {
+    let finish: (value: tauri.LlmChatResult) => void = () => {};
+    let streamId = "";
+    vi.mocked(tauri.llmChat).mockImplementationOnce((_config, _question, _history, id) => {
+      streamId = id!;
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    vi.spyOn(tauri, "llmCancel").mockImplementation(async () => {
+      finish({ ok: false, error: tauri.LLM_CANCELLED });
+      return true;
+    });
+    render(<AssistantDrawer isOpen onClose={vi.fn()} session={null} documentName="d.pdf" />);
+    fireEvent.change(screen.getByPlaceholderText(/Ask a question/i), { target: { value: "Long" } });
+    fireEvent.click(screen.getByTitle("Send message"));
+    await waitFor(() => expect(tokenHandler).not.toBeNull());
+    act(() => tokenHandler!({ streamId, text: "The first part of" }));
+    fireEvent.click(screen.getByRole("button", { name: "Stop the answer" }));
+    expect(await screen.findByRole("note")).toHaveTextContent("Stopped.");
+    expect(screen.getByText("The first part of")).toBeInTheDocument();
   });
 
   it("shows citation chips in a summary", async () => {
