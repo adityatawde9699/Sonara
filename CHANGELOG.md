@@ -2,7 +2,9 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
-## Unreleased
+## v2.1.0 - 2026-11-29
+
+The reading view follows the spoken word, and the assistant writes its answers as you watch. Linux x86_64 and macOS Apple Silicon; Windows installers are still not built. No data migration: 2.1 reads 2.0 data as it is.
 
 ### Added
 
@@ -10,6 +12,11 @@ This file records notable user-facing changes. The `v1.0.0` GitHub release exist
 - Assistant answers and summaries appear as they are written. Stop keeps the part already written.
 - Summaries of the open document cite passages, with the same page chips as answers.
 - Settings → Storage lists the assistant's embeddings per document and clears one document's at a time. Embeddings left in `~/.cache/sonara/embeddings` by Sonara 1.x are shown, and can be cleared, when there are any.
+
+### Documentation
+
+- System requirements, from measurements of an hour of Piper and Kokoro speech on a full machine and under a two-CPU, 4 GB limit, and of the desktop app with a local assistant (README, the website, and docs/BENCHMARKS.md).
+- An inventory of the licences of the Rust crates the app ships (docs/THIRD_PARTY_RUST.md), checked in CI.
 
 ### Fixed
 
