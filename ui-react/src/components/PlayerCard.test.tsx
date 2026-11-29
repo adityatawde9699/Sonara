@@ -35,6 +35,7 @@ const defaultPlayerState: PlayerState = {
   isComplete: true,
   isBuffering: false,
   estimatedDuration: 37,
+  reachedEnd: false,
 };
 
 describe("PlayerCard component", () => {

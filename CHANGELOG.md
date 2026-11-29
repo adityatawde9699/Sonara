@@ -2,6 +2,26 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
+## Unreleased
+
+Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); see docs/DESKTOP_INTEGRATION.md for what has not run yet.
+
+### Added
+
+- A tray icon with playback controls, the open document, and Quit. Closing to the tray is available in Settings → Desktop, and off by default.
+- Open documents from the file manager (Open With and file associations for PDF, EPUB, DOCX, Markdown and text), from the command line, or by dropping them on the window. A second launch hands its file to the running Sonara.
+- Notifications when speech is ready or failed, when a voice download ends, and at the end of a document, only while Sonara is not in front.
+- Optional global shortcuts, off by default. On Wayland the desktop asks you to confirm them.
+- Optional launch at login, off by default, starting in the tray.
+- The OS media controls (MPRIS on Linux) show the document and passage and control playback.
+- F11 toggles full screen.
+
+### Fixed
+
+- The window opens at the size and state it was closed in.
+- Logging out or `kill` no longer leaves Sonara's work unsaved: SIGTERM, SIGINT and SIGHUP stop the workers and save the window, as closing does.
+- The player no longer shows Play during the pause between passages, and pausing there holds the rest of the pause.
+
 ## v2.1.0 - 2026-11-29
 
 The reading view follows the spoken word, and the assistant writes its answers as you watch. Linux x86_64 and macOS Apple Silicon; Windows installers are still not built. No data migration: 2.1 reads 2.0 data as it is.

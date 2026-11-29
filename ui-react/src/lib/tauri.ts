@@ -634,3 +634,113 @@ export async function getDocumentText(): Promise<string> {
   return invoke<string>("get_document_text");
 }
 
+
+// ── Desktop integration ──────────────────────────────────────────────
+
+/** Actions the tray, an OS-wide shortcut or the OS media controls can request. */
+export type DesktopAction =
+  | "toggle-window"
+  | "play-pause"
+  | "next-passage"
+  | "previous-passage"
+  | "open-document"
+  | "quick-search"
+  | "open-library"
+  | "open-settings";
+
+/** Actions that can have an OS-wide shortcut, in display order. */
+export const SHORTCUT_ACTIONS: DesktopAction[] = [
+  "toggle-window",
+  "play-pause",
+  "previous-passage",
+  "next-passage",
+  "open-document",
+  "quick-search",
+];
+
+export const SHORTCUT_LABELS: Record<DesktopAction, string> = {
+  "toggle-window": "Show or hide Sonara",
+  "play-pause": "Play or pause reading",
+  "next-passage": "Next passage",
+  "previous-passage": "Previous passage",
+  "open-document": "Open a document",
+  "quick-search": "Search the library",
+  "open-library": "Open the library",
+  "open-settings": "Open settings",
+};
+
+export interface DesktopSettings {
+  version: number;
+  closeToTray: boolean;
+  startHiddenAtLogin: boolean;
+  notifications: boolean;
+  globalShortcuts: boolean;
+  /** Action → accelerator such as "CommandOrControl+Alt+P"; "" is unbound. */
+  shortcuts: Partial<Record<DesktopAction, string>>;
+}
+
+export interface ShortcutStatus {
+  action: DesktopAction;
+  description: string;
+  /** The keys in effect: on Wayland, what the desktop actually bound. */
+  accelerator: string;
+  registered: boolean;
+  error: string | null;
+}
+
+export interface DesktopStatus {
+  settings: DesktopSettings;
+  /** Read from the OS; null when it could not be read. */
+  autostart: boolean | null;
+  autostartError: string | null;
+  trayAvailable: boolean;
+  /** "portal": Wayland, where the desktop confirms and may change the keys. */
+  shortcutBackend: "native" | "portal";
+  shortcuts: ShortcutStatus[];
+}
+
+/** A document opened from outside the window: command line, Open With or a drop. */
+export interface OpenedDocument {
+  displayName: string;
+  sourceSha256: string | null;
+  isCurrent: boolean;
+  ignored: number;
+  origin: "launch" | "drop" | "instance";
+}
+
+export async function desktopSettings(): Promise<DesktopStatus> {
+  return invoke<DesktopStatus>("desktop_settings");
+}
+
+export async function desktopUpdateSettings(settings: DesktopSettings): Promise<DesktopStatus> {
+  return invoke<DesktopStatus>("desktop_update_settings", { settings });
+}
+
+export async function desktopSetAutostart(enabled: boolean): Promise<DesktopStatus> {
+  return invoke<DesktopStatus>("desktop_set_autostart", { enabled });
+}
+
+export async function desktopSetPlaying(playing: boolean): Promise<void> {
+  return invoke<void>("desktop_set_playing", { playing });
+}
+
+export async function takeOpenedDocument(): Promise<OpenedDocument | null> {
+  return invoke<OpenedDocument | null>("take_opened_document");
+}
+
+export async function toggleFullscreen(): Promise<boolean> {
+  return invoke<boolean>("toggle_fullscreen");
+}
+
+export async function notifyReadingFinished(): Promise<void> {
+  return invoke<void>("notify_reading_finished");
+}
+
+/** Listen for a backend event; resolves to its unlisten function. */
+export async function onDesktopEvent<T>(event: "desktop-action" | "document-opened" | "document-drag" | "shortcut-status", handler: (payload: T) => void): Promise<() => void> {
+  const listen = getTauriListen();
+  if (!listen) throw new Error("Tauri event API is unavailable.");
+  return listen(event, (raw: unknown) => {
+    handler((raw as { payload: T }).payload);
+  });
+}

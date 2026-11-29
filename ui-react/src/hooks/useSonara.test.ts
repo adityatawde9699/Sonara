@@ -192,6 +192,25 @@ describe("useSonara player", () => {
     expect(audio.src).toBe(`${BASE}/${SHA}/2`);
   });
 
+  it("counts the pause between passages as playing, so it can be paused and resumed", async () => {
+    const { result } = await renderReadyPlayer();
+    act(() => result.current.seekToChunk(1));
+    vi.useFakeTimers();
+    act(() => result.current.handleEnded());
+    // Shown as playing: the tray and the OS media controls do not flicker to Play.
+    expect(result.current.playerState.isPlaying).toBe(true);
+    act(() => vi.advanceTimersByTime(150));
+    act(() => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(false);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(result.current.playerState.segment).toBe(1);
+    // Resuming waits out the rest of the pause, then plays on.
+    act(() => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(true);
+    act(() => vi.advanceTimersByTime(260));
+    expect(result.current.playerState.segment).toBe(2);
+  });
+
   it("stops at the last passage", async () => {
     const { result } = await renderReadyPlayer();
     act(() => result.current.seekToChunk(2));

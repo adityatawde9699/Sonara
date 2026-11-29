@@ -18,6 +18,10 @@ This is the latest verified run. The dated sections below are historical records
 
 Not verified: listener judgement of the voice profiles, normalization rules, or Piper against Kokoro (the tooling exists, but no listening study has been run; see below), Kokoro speech quality in languages other than English (each language was synthesized once and its phonemes checked, but nobody who speaks it has listened), OCR end to end with a real Tesseract (not installed on this host; covered by mocked tests), the Windows Job Object on Windows, and any installer or clean-machine install. Build provenance attestations and the SBOM step run only in the release workflow and have not run yet.
 
+### Desktop integration test
+
+`e2e/desktop-integration.mjs` (run with `dbus-run-session -- xvfb-run -a node e2e/desktop-integration.mjs`) opens a document from the command line, prepares speech, checks the MediaSession metadata and the MPRIS player, moves passages through the same event the tray sends, resizes the window, ends Sonara with SIGTERM and checks every child process stopped and the window state was saved, relaunches and checks the size and the paused restore, then launches a second instance with a file and checks it was handed over. Results and what remains unverified are in [DESKTOP_INTEGRATION.md](DESKTOP_INTEGRATION.md).
+
 ### Desktop end-to-end test
 
 `e2e/desktop-smoke.mjs` drives the real app through `tauri-driver` and WebKitWebDriver (Linux; `webkit2gtk-driver` on Debian/Ubuntu, `cargo install tauri-driver --locked`). It has no npm dependencies and speaks the W3C WebDriver protocol over `fetch`. The native file picker cannot be automated, so the test seeds Sonara 1.x data (a version 1 `library.json` and a 1.x audio cache) in a temporary `XDG_DATA_HOME`. It then:

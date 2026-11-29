@@ -2005,3 +2005,53 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
   .bubble-body.is-streaming > :last-child::after { animation: caret-blink 1s steps(2, start) infinite; }
 }
 @keyframes caret-blink { to { visibility: hidden; } }
+
+/* ── Drop a document onto the window ───────────────────────────── */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(18 17 15 / 72%);
+  pointer-events: none;
+}
+html[data-theme="light"] .drop-overlay { background: rgb(247 244 238 / 78%); }
+.drop-overlay-card {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: min(420px, 100%);
+  padding: 32px 28px;
+  border: 1.5px dashed var(--accent);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--text);
+  text-align: center;
+}
+.drop-overlay-card svg { color: var(--accent-ink); }
+.drop-overlay-card strong { font-size: 1rem; font-weight: 600; }
+.drop-overlay-card span { color: var(--text-2); font-size: 0.875rem; }
+
+/* ── Settings → Desktop ────────────────────────────────────────── */
+.desktop-shortcuts { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
+.desktop-shortcut { display: grid; grid-template-columns: minmax(140px, 1fr) auto auto; align-items: center; gap: 4px 12px; }
+.desktop-shortcut-name { font-size: 0.875rem; }
+.shortcut-recorder {
+  min-width: 156px;
+  padding: 6px 10px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 0.8125rem;
+  text-align: center;
+  cursor: pointer;
+}
+.shortcut-recorder:hover { border-color: var(--accent-soft); }
+.shortcut-recorder.is-recording { border-color: var(--accent); color: var(--accent-ink); }
+.desktop-shortcut-state { grid-column: 1 / -1; color: var(--text-3); font-size: 0.75rem; }
+.desktop-shortcut-state:empty { display: none; }
+.desktop-shortcut-state.is-active { color: var(--positive); }
+.desktop-shortcut-state.is-problem { color: var(--negative); }

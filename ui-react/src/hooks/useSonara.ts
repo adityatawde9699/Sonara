@@ -16,6 +16,8 @@ import {
   listLibrary,
   openLibraryDocument,
   clearLibrary,
+  takeOpenedDocument,
+  toggleFullscreen,
 } from "../lib/tauri";
 import { isModalDialogOpen } from "./useModalDialog";
 import { getChunkStarts, useAudioPlayer } from "./useAudioPlayer";
@@ -199,6 +201,36 @@ export function useSonara() {
     }
   }, [refreshLibrary, session, suspend]);
 
+  /**
+   * Show a document opened from outside the window (command line, Open With,
+   * a second launch or a drop). Rust has already validated and selected it.
+   * Resolves to null when nothing was waiting.
+   */
+  const receiveOpenedDocument = useCallback(async (): Promise<OpenDocumentOutcome | null> => {
+    let opened;
+    try {
+      opened = await takeOpenedDocument();
+    } catch (error) {
+      setErrorText(String(error));
+      return "failed";
+    }
+    if (!opened) return null;
+    if (opened.isCurrent && sessionRef.current?.sourceSha256 === opened.sourceSha256) {
+      setErrorText("");
+      return "current";
+    }
+    suspend();
+    const others = opened.ignored
+      ? ` · Sonara opens one document at a time, so ${opened.ignored} other ${opened.ignored === 1 ? "file was" : "files were"} not opened`
+      : "";
+    setDocumentName(opened.displayName);
+    setStatusText(`${opened.sourceSha256 ? "Prepared before, so most of its speech is cached" : "Opened on this device"} · ready to prepare speech${others}`);
+    setErrorText("");
+    setPhase("selected");
+    phaseRef.current = "selected";
+    return "selected";
+  }, [suspend]);
+
   const beginSynthesis = useCallback(async () => {
     suspend();
     setPhase("synthesizing");
@@ -232,6 +264,11 @@ export function useSonara() {
       // Ctrl/Cmd/Alt combinations belong to the browser and other handlers
       // (Ctrl+A selects, Ctrl+K opens search); only bare keys are shortcuts.
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (e.key === "F11" && tauriAvailable) {
+        e.preventDefault();
+        void toggleFullscreen().catch(() => undefined);
+        return;
+      }
       // An open dialog owns the keyboard; it handles Escape itself.
       if (isModalDialogOpen()) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
@@ -289,7 +326,7 @@ export function useSonara() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [phase, session, togglePlayback, seekRelative, seekTo, seekToEnd, adjustSpeed]);
+  }, [phase, session, tauriAvailable, togglePlayback, seekRelative, seekTo, seekToEnd, adjustSpeed]);
 
   // ── Worker events and the saved session ─────────────────────────
 
@@ -414,6 +451,8 @@ export function useSonara() {
     // Actions
     chooseDocument,
     openRecentDocument,
+    receiveOpenedDocument,
+    togglePlayback,
     beginSynthesis,
     cancelSynthesis,
     startPlayback: player.startPlayback,

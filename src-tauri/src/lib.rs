@@ -6,21 +6,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
 
 mod audio_server;
+mod desktop;
 mod library;
 mod llm_rpc;
 mod llm_server;
 mod migrate;
 mod models;
 mod pickers;
+mod portal;
 mod process_tree;
 mod runtime;
 mod secrets;
 mod session;
+mod shortcuts;
+mod signals;
 mod storage;
 mod voices;
+mod window_state;
 
 use audio_server::AudioServer;
 use library::{LibraryDocument, LIBRARY_FILE};
@@ -42,6 +47,8 @@ use session::{
 use voices::{discover_voices, VoiceInfo, DEFAULT_FALLBACK_VOICE};
 
 const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &["pdf", "txt", "text", "md", "docx", "epub"];
+/// The bundle identifier, as in tauri.conf.json.
+pub(crate) const APP_ID: &str = "com.sonara.reader";
 
 #[derive(Default)]
 struct AppState {
@@ -351,9 +358,24 @@ async fn list_models(app: AppHandle) -> Result<Vec<models::ModelStatus>, String>
 /// `model-download-progress` events. Resolves when it is installed.
 #[tauri::command]
 async fn install_model(app: AppHandle, model: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || models::install_model(&app, &model))
-        .await
-        .map_err(|error| format!("Model download task failed: {error}"))?
+    let task_app = app.clone();
+    let name = model.clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || models::install_model(&task_app, &name))
+            .await
+            .map_err(|error| format!("Model download task failed: {error}"))?;
+    match &result {
+        Ok(()) => desktop::notify(
+            &app,
+            "Speech model installed",
+            &format!("{model} is ready to use."),
+        ),
+        Err(error) if error != "Download cancelled." => {
+            desktop::notify(&app, "Speech model download failed", error);
+        }
+        Err(_) => {}
+    }
+    result
 }
 
 #[tauri::command]
@@ -1117,9 +1139,25 @@ fn monitor_worker(
             library::record_session(path, session, &document_path, library::now_millis())
         });
     }
+    match &session_result {
+        Ok(session) => desktop::notify(
+            &app,
+            "Speech is ready",
+            &format!(
+                "{} · {} passages",
+                session.source_name,
+                session.chunks.len()
+            ),
+        ),
+        Err(error) if !cancelled.load(Ordering::SeqCst) => {
+            desktop::notify(&app, "Speech could not be prepared", error);
+        }
+        Err(_) => {}
+    }
     let result =
         session_result.map(|session| FrontendSession::from_session(&session, &audio_base_url));
     let _ = app.emit("synthesis-finished", SynthesisFinished { job_id, result });
+    desktop::refresh_tray(&app);
 }
 
 /// Publish passages the worker has finished since the last poll: extend the
@@ -1220,8 +1258,140 @@ fn terminate_active(app: &AppHandle, job_id: &str) {
     }
 }
 
+// ── Desktop integration ──────────────────────────────────────────────
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopStatus {
+    settings: desktop::DesktopSettings,
+    /// Whether the OS will start Sonara at login (read from the OS).
+    autostart: Option<bool>,
+    autostart_error: Option<String>,
+    tray_available: bool,
+    shortcut_backend: shortcuts::Backend,
+    shortcuts: Vec<desktop::ShortcutStatus>,
+}
+
+fn desktop_status(app: &AppHandle) -> DesktopStatus {
+    let desktop = app.state::<desktop::Desktop>();
+    let (autostart, autostart_error) = match desktop::autostart_enabled(app) {
+        Ok(enabled) => (Some(enabled), None),
+        Err(error) => (None, Some(error)),
+    };
+    DesktopStatus {
+        settings: desktop.settings(),
+        autostart,
+        autostart_error,
+        tray_available: desktop.tray_available(),
+        shortcut_backend: shortcuts::backend(),
+        shortcuts: desktop
+            .shortcut_status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+fn desktop_settings(app: AppHandle) -> DesktopStatus {
+    desktop_status(&app)
+}
+
+/// Save desktop preferences and apply them (shortcuts are re-registered).
+#[tauri::command]
+fn desktop_update_settings(
+    app: AppHandle,
+    settings: desktop::DesktopSettings,
+) -> Result<DesktopStatus, String> {
+    let previous = app.state::<desktop::Desktop>().settings();
+    desktop::save_settings(&app, settings)?;
+    let current = app.state::<desktop::Desktop>().settings();
+    if current.global_shortcuts != previous.global_shortcuts
+        || current.shortcuts != previous.shortcuts
+    {
+        shortcuts::apply(&app);
+    }
+    Ok(desktop_status(&app))
+}
+
+#[tauri::command]
+fn desktop_set_autostart(app: AppHandle, enabled: bool) -> Result<DesktopStatus, String> {
+    desktop::set_autostart(&app, enabled)?;
+    Ok(desktop_status(&app))
+}
+
+/// The webview reports whether audio is playing, for the tray.
+#[tauri::command]
+fn desktop_set_playing(app: AppHandle, playing: bool) {
+    desktop::set_playing(&app, playing);
+}
+
+/// A document opened from outside (command line, Open With, drop), taken once.
+#[tauri::command]
+fn take_opened_document(app: AppHandle) -> Result<Option<desktop::OpenedDocument>, String> {
+    desktop::take_opened(&app)
+}
+
+#[tauri::command]
+fn toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
+    desktop::toggle_fullscreen(&app)
+}
+
+/// The listener reached the end of the open document.
+#[tauri::command]
+fn notify_reading_finished(app: AppHandle, state: State<'_, AppState>) {
+    if let Ok(Some(session)) = listening_session(state.inner()) {
+        desktop::notify(&app, "Finished reading", &session.source_name);
+    }
+    desktop::set_playing(&app, false);
+}
+
+/// Stop everything Sonara started. Runs once, on window close or app exit,
+/// whichever comes first.
+fn shutdown(app: &AppHandle) {
+    if !app.state::<desktop::Desktop>().begin_shutdown() {
+        return;
+    }
+    if let Some(server) = app.try_state::<AudioServer>() {
+        server.stop();
+    }
+    shutdown_llm_worker(app.state::<AppState>().inner());
+    app.state::<AppState>().llama_servers.stop();
+    models::cancel_download(app.state::<models::ModelDownloads>().inner());
+    if let Ok(mut active) = app.state::<AppState>().active.lock() {
+        if let Some(job) = active.take() {
+            job.cancelled.store(true, Ordering::SeqCst);
+            if let Ok(mut child) = job.child.lock() {
+                let _ = stop_worker_tree(&mut child);
+            }
+        }
+    }
+    desktop::shutdown(app);
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First, so a second launch hands over its files and exits before it
+    // starts anything of its own.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        let documents = desktop::document_args(&argv, Path::new(&cwd));
+        if documents.is_empty() {
+            desktop::show_window(app);
+        } else {
+            desktop::open_external(app, documents, "instance");
+        }
+    }));
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![desktop::AUTOSTART_ARG]),
+        ))
+        .plugin(shortcuts::plugin());
+    let app = builder
+        .plugin(tauri_plugin_notification::init())
+        .manage(desktop::Desktop::default())
         .manage(AppState::default())
         .manage(models::ModelDownloads::default())
         .invoke_handler(tauri::generate_handler![
@@ -1260,7 +1430,14 @@ pub fn run() {
             list_library,
             open_library_document,
             remove_library_document,
-            clear_library
+            clear_library,
+            desktop_settings,
+            desktop_update_settings,
+            desktop_set_autostart,
+            desktop_set_playing,
+            take_opened_document,
+            toggle_fullscreen,
+            notify_reading_finished
         ])
         .setup(|app| {
             if std::env::args().any(|argument| argument == "--sonara-smoke-check") {
@@ -1268,6 +1445,7 @@ pub fn run() {
                 app.handle().exit(0);
                 return Ok(());
             }
+            signals::install(app.handle());
             let lookup_app = app.handle().clone();
             let audio_server = AudioServer::start(Arc::new(move |hash: &str, index: usize| {
                 session_audio_lookup(lookup_app.state::<AppState>().inner(), hash, index)
@@ -1305,27 +1483,58 @@ pub fn run() {
                 );
             }
             app.state::<AppState>().llama_servers.set_pid_file(pid_file);
+
+            let handle = app.handle();
+            desktop::init(handle, &app_data);
+            shortcuts::apply(handle);
+            let args: Vec<String> = std::env::args().collect();
+            let cwd = std::env::current_dir().unwrap_or_default();
+            desktop::open_external(handle, desktop::document_args(&args, &cwd), "launch");
+            desktop::show_on_launch(handle, &args, &app_data);
             Ok(())
         })
         .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::CloseRequested { .. }) {
-                let app = window.app_handle();
-                app.state::<AudioServer>().stop();
-                shutdown_llm_worker(app.state::<AppState>().inner());
-                app.state::<AppState>().llama_servers.stop();
-                models::cancel_download(app.state::<models::ModelDownloads>().inner());
-                if let Ok(mut active) = app.state::<AppState>().active.lock() {
-                    if let Some(job) = active.take() {
-                        job.cancelled.store(true, Ordering::SeqCst);
-                        if let Ok(mut child) = job.child.lock() {
-                            let _ = stop_worker_tree(&mut child);
-                        }
+            let app = window.app_handle();
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => desktop::track_window_soon(app),
+                WindowEvent::CloseRequested { api, .. } => {
+                    desktop::save_window(app);
+                    if desktop::close_to_tray(app) {
+                        api.prevent_close();
+                    } else {
+                        shutdown(app);
                     }
                 }
+                WindowEvent::Focused(_) => desktop::refresh_tray(app),
+                // Rust takes dropped files, so the webview never sees a path.
+                WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
+                    let _ = app.emit("document-drag", desktop::drag_has_document(paths));
+                }
+                WindowEvent::DragDrop(DragDropEvent::Leave) => {
+                    let _ = app.emit("document-drag", false);
+                }
+                WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    let _ = app.emit("document-drag", false);
+                    desktop::open_external(app, paths.clone(), "drop");
+                }
+                _ => {}
             }
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Sonara desktop application failed to start");
+    app.run(|app, event| match event {
+        RunEvent::Exit => shutdown(app),
+        // macOS delivers Open With and Dock drops as file URLs.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let paths = urls
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .collect();
+            desktop::open_external(app, paths, "launch");
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]

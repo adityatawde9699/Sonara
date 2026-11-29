@@ -1,6 +1,7 @@
 import { type FC, useState, useEffect } from "react";
 import { ApiKeyField } from "./ApiKeyField";
 import { StorageSection } from "./StorageSection";
+import { DesktopSection } from "./DesktopSection";
 import { LlamaServerPanel } from "./LlamaServerPanel";
 import { useModalDialog } from "../hooks/useModalDialog";
 import { ModelDownloads } from "./ModelDownloads";
@@ -489,6 +490,8 @@ export const SettingsModal: FC<Props> = ({
             })}
           </div>
         </div>
+
+        {isTauriAvailable() && <DesktopSection />}
 
         {isTauriAvailable() && <StorageSection />}
 

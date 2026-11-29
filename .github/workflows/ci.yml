@@ -113,7 +113,7 @@ jobs:
       - name: Install Tauri, WebDriver and display dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes build-essential curl file libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev libxdo-dev patchelf webkit2gtk-driver xvfb gstreamer1.0-plugins-good
+          sudo apt-get install --yes build-essential curl file libayatana-appindicator3-dev librsvg2-dev libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev libxdo-dev patchelf webkit2gtk-driver xvfb gstreamer1.0-plugins-good dbus
       - name: Download the Ryan voice and check its pinned hashes
         # The same SHA-256 values Sonara enforces at load (models/piper/README.md).
         run: |
@@ -142,6 +142,9 @@ jobs:
         run: cargo install tauri-driver --locked --version 2.0.5
       - name: Run the desktop smoke test
         run: xvfb-run --auto-servernum node e2e/desktop-smoke.mjs
+      - name: Run the desktop integration test
+        # A private session bus: the single-instance hand-over and MPRIS use D-Bus.
+        run: dbus-run-session -- xvfb-run --auto-servernum node e2e/desktop-integration.mjs
 
   macos-tools:
     name: macOS document tools (${{ matrix.os }})

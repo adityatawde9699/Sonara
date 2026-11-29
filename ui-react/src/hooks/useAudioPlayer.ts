@@ -20,6 +20,8 @@ export interface PlayerState {
   isBuffering: boolean;
   /** `totalDuration` plus an estimate for passages not yet synthesized. */
   estimatedDuration: number;
+  /** The last passage of a complete document finished playing. */
+  reachedEnd: boolean;
 }
 
 /** A passage the player is waiting for, because it is not synthesized yet. */
@@ -48,6 +50,7 @@ const INITIAL_PLAYER_STATE: PlayerState = {
   isComplete: true,
   isBuffering: false,
   estimatedDuration: 0,
+  reachedEnd: false,
 };
 
 const AUDIO_LOAD_TIMEOUT_MS = 12_000;
@@ -295,6 +298,7 @@ export function useAudioPlayer() {
       canRetry: false,
       canSkip: false,
       isBuffering: false,
+      reachedEnd: false,
       statusMessage: `Loading passage ${index + 1} of ${plannedChunks()}…`,
     });
     renderPosition((startsRef.current[index] || 0) + pendingOffsetRef.current);
@@ -648,19 +652,25 @@ export function useAudioPlayer() {
   const handleEnded = useCallback(() => {
     if (!isExpectedAudioSource()) return;
     void persistProgress(segmentRef.current, audioRef.current?.duration ?? 0);
-    isPlayingRef.current = false;
-    updatePlayerState({ isPlaying: false });
     const s = sessionRef.current;
-    if (!s) return;
-    if (completeRef.current && segmentRef.current >= s.chunks.length - 1) {
-      updatePlayerState({ statusMessage: "You have reached the end of this document." });
+    if (!s || (completeRef.current && segmentRef.current >= s.chunks.length - 1)) {
+      isPlayingRef.current = false;
+      updatePlayerState(s
+        ? { isPlaying: false, statusMessage: "You have reached the end of this document.", reachedEnd: true }
+        : { isPlaying: false });
       return;
     }
     const delay = Math.max(0, s.chunks[segmentRef.current].pauseAfterMs || 0);
     if (delay > 0) {
-      updatePlayerState({ statusMessage: "Pause between passages…" });
+      // The planned silence is part of listening: the player, the tray and
+      // the OS media controls keep showing Pause, and pausing here holds the
+      // remaining silence.
+      isPlayingRef.current = true;
+      updatePlayerState({ isPlaying: true, statusMessage: "Pause between passages…" });
       scheduleNextPassage(delay);
     } else {
+      isPlayingRef.current = false;
+      updatePlayerState({ isPlaying: false });
       loadChunk(segmentRef.current + 1, 0, true);
     }
   }, [isExpectedAudioSource, loadChunk, persistProgress, scheduleNextPassage, updatePlayerState]);
