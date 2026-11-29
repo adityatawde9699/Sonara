@@ -32,7 +32,7 @@ class ListeningTests(unittest.TestCase):
 
 class MeasureTests(unittest.TestCase):
     def test_a_command_is_measured_to_its_end(self):
-        result = measure_resources.measure([sys.executable, "-c", "x = bytearray(30_000_000)"], interval=0.05, manifest=None)
+        result = measure_resources.measure([sys.executable, "-c", "import time; x = bytearray(30_000_000); time.sleep(0.5)"], interval=0.05, manifest=None)
         self.assertEqual(result["exit_code"], 0)
         self.assertGreater(result["wall_seconds"], 0)
         self.assertIn("other", result["roles"])
