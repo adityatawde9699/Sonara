@@ -179,8 +179,10 @@ def measure(command: list[str], *, interval: float, manifest: Path | None) -> di
     durations: list[float] = []
     try:
         while True:
-            exited = child.poll() is not None
+            # Sample before polling: poll() reaps a child that has exited,
+            # and its process would then be gone from the table.
             table = _proc_table()
+            exited = child.poll() is not None
             procs = _tree(table, child.pid)
             totals: dict[str, int] = {}
             for proc in procs:
