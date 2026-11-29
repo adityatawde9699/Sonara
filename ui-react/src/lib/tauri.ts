@@ -416,6 +416,7 @@ export interface LlmSummarizeResult {
   ok: boolean;
   summary?: string;
   error?: string;
+  citations?: Citation[];
 }
 
 
@@ -510,19 +511,33 @@ export interface DirUsage {
   files: number;
 }
 
+/** One document's embeddings; `sha256` is null for files that record no document. */
+export interface DocumentUsage extends DirUsage {
+  sha256: string | null;
+  name: string | null;
+}
+
 export interface StorageUsage {
   audioCache: DirUsage;
   embeddingCache: DirUsage;
   sessions: DirUsage;
+  embeddingDocuments: DocumentUsage[];
+  /** `~/.cache/sonara/embeddings`, from Sonara 1.x and the CLI. */
+  legacyEmbeddings: DirUsage;
 }
 
 export async function storageUsage(): Promise<StorageUsage> {
   return invoke<StorageUsage>("storage_usage");
 }
 
-/** Clear a cache; returns the usage after clearing. */
-export async function clearCache(kind: "audio" | "embeddings"): Promise<StorageUsage> {
-  return invoke<StorageUsage>("clear_cache", { kind });
+export type CacheKind = "audio" | "embeddings" | "legacy-embeddings";
+
+/**
+ * Clear a cache; returns the usage after clearing. For embeddings,
+ * `document` limits it to one document (its SHA-256, or "unassigned").
+ */
+export async function clearCache(kind: CacheKind, document?: string): Promise<StorageUsage> {
+  return invoke<StorageUsage>("clear_cache", { kind, document });
 }
 
 /** Where a saved key lives: the OS keychain, or memory for this run only. */

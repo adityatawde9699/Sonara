@@ -94,6 +94,9 @@ pub(crate) struct LlmSummarizeResult {
     pub ok: bool,
     pub summary: Option<String>,
     pub error: Option<String>,
+    /// Passages a summary of the open document cites.
+    #[serde(default)]
+    pub citations: Vec<Citation>,
 }
 
 /// Longest wait for one LLM worker reply. Embedded CPU inference on a large

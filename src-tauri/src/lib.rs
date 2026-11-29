@@ -837,10 +837,16 @@ async fn storage_usage(app: AppHandle) -> Result<storage::StorageUsage, String> 
         .map_err(|e| format!("Measuring storage failed: {e}"))
 }
 
-/// Clear a cache: "audio" (synthesized passages) or "embeddings" (the
-/// assistant's retrieval vectors). Neither affects the open session.
+/// Clear a cache: "audio" (synthesized passages), "embeddings" (the
+/// assistant's retrieval vectors; all, one `document` by SHA-256, or
+/// "unassigned"), or "legacy-embeddings" (`~/.cache/sonara/embeddings`).
+/// None affects the open session.
 #[tauri::command]
-async fn clear_cache(app: AppHandle, kind: String) -> Result<storage::StorageUsage, String> {
+async fn clear_cache(
+    app: AppHandle,
+    kind: String,
+    document: Option<String>,
+) -> Result<storage::StorageUsage, String> {
     let app_data = app_data_dir(&app)?;
     if kind == "audio" {
         let state = app.state::<AppState>();
@@ -859,7 +865,19 @@ async fn clear_cache(app: AppHandle, kind: String) -> Result<storage::StorageUsa
     tauri::async_runtime::spawn_blocking(move || {
         match kind.as_str() {
             "audio" => storage::clear_audio_cache(&app_data)?,
-            "embeddings" => storage::clear_embedding_cache(&app_data)?,
+            "embeddings" => {
+                let scope = match document.as_deref() {
+                    None => storage::EmbeddingScope::All,
+                    Some("unassigned") => storage::EmbeddingScope::Unassigned,
+                    Some(sha) => storage::EmbeddingScope::Document(sha),
+                };
+                storage::clear_embedding_cache(&app_data, scope)?
+            }
+            "legacy-embeddings" => {
+                if let Some(dir) = storage::legacy_embedding_dir() {
+                    storage::clear_embeddings_in(&dir, storage::EmbeddingScope::All)?;
+                }
+            }
             _ => return Err("Unknown cache.".to_owned()),
         }
         Ok(storage::storage_usage(&app_data))
@@ -1230,6 +1248,15 @@ pub fn run() {
                     .map_err(|_| std::io::Error::other("session state unavailable"))? =
                     Some(session);
             }
+            // Servers a crashed run left behind, then record new ones here.
+            let pid_file = app_data.join(llm_server::PID_FILE);
+            let orphans = llm_server::stop_orphans(&pid_file);
+            if orphans > 0 {
+                eprintln!(
+                    "sonara: stopped {orphans} llama-server process(es) left by a previous run"
+                );
+            }
+            app.state::<AppState>().llama_servers.set_pid_file(pid_file);
             Ok(())
         })
         .on_window_event(|window, event| {

@@ -177,4 +177,15 @@ describe("AssistantDrawer component", () => {
     expect(screen.queryByText(/Unable to complete request/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
   });
+
+  it("shows citation chips in a summary", async () => {
+    vi.mocked(tauri.llmSummarize).mockResolvedValueOnce({
+      ok: true,
+      summary: "- **Repairs** cost 2.4 million [Passage 2].",
+      citations: [{ label: "Passage 2", passageIndex: 1, page: 4, pageLabel: "section", spans: [{ blockId: "b", start: 0, end: 5 }], excerpt: "Repairs." }],
+    });
+    render(<AssistantDrawer isOpen onClose={vi.fn()} session={null} documentName="d.docx" onOpenCitation={vi.fn()} />);
+    fireEvent.click(screen.getByText("📋 Full Summary"));
+    expect(await screen.findByRole("button", { name: "Show Passage 2, sec. 4, in the reader" })).toBeInTheDocument();
+  });
 });

@@ -196,6 +196,7 @@ export const AssistantDrawer: FC<Props> = ({
           role: "assistant",
           content: res.summary,
           timestamp: Date.now(),
+          citations: new Map((res.citations ?? []).map((citation) => [citation.passageIndex + 1, citation])),
         };
         setMessages((prev) => [...prev, assistantMsg]);
       } else if (res.error === LLM_CANCELLED) {

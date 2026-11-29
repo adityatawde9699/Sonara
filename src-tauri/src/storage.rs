@@ -118,13 +118,16 @@ pub(crate) struct DirUsage {
     pub(crate) files: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StorageUsage {
     pub(crate) audio_cache: DirUsage,
     pub(crate) embedding_cache: DirUsage,
     /// The session being listened to (and a run being synthesized).
     pub(crate) sessions: DirUsage,
+    pub(crate) embedding_documents: Vec<DocumentUsage>,
+    /// `~/.cache/sonara/embeddings`, left by Sonara 1.x (and used by the CLI).
+    pub(crate) legacy_embeddings: DirUsage,
 }
 
 /// Total size of regular files under `dir`, without following symlinks.
@@ -155,6 +158,10 @@ pub(crate) fn storage_usage(app_data: &Path) -> StorageUsage {
         audio_cache: dir_usage(&audio_cache_dir(app_data)),
         embedding_cache: dir_usage(&app_data.join(EMBEDDING_CACHE_DIR)),
         sessions: dir_usage(&sessions_dir(app_data)),
+        embedding_documents: embeddings_by_document(app_data),
+        legacy_embeddings: legacy_embedding_dir()
+            .map(|dir| embedding_files_usage(&dir))
+            .unwrap_or_default(),
     }
 }
 
@@ -169,28 +176,148 @@ pub(crate) fn clear_audio_cache(app_data: &Path) -> Result<(), String> {
     }
 }
 
-/// Delete the assistant's stored embeddings: the `<sha256>.json` files
-/// llm_client.py writes. Anything else in the directory is left alone.
-pub(crate) fn clear_embedding_cache(app_data: &Path) -> Result<(), String> {
-    let Ok(entries) = fs::read_dir(app_data.join(EMBEDDING_CACHE_DIR)) else {
+fn is_hex64(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// For an embedding cache file name, the document it belongs to:
+/// `Some(Some(sha))` for `<sha>-<digest>.json`, `Some(None)` for an older
+/// `<digest>.json`, and `None` for anything llm_client.py did not write.
+/// See `is_cache_file_name` in retrieval.py.
+fn embedding_owner(name: &str) -> Option<Option<&str>> {
+    let stem = name.strip_suffix(".json")?;
+    match stem.split_once('-') {
+        Some((sha, digest)) if is_hex64(sha) && is_hex64(digest) => Some(Some(sha)),
+        None if is_hex64(stem) => Some(None),
+        _ => None,
+    }
+}
+
+/// Which embeddings to clear.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EmbeddingScope<'a> {
+    All,
+    /// One document's, by its SHA-256.
+    Document(&'a str),
+    /// Files from before 2.1, which record no document.
+    Unassigned,
+}
+
+/// Delete stored embeddings in `dir`: only the files llm_client.py writes,
+/// and of those only the ones in `scope`.
+pub(crate) fn clear_embeddings_in(dir: &Path, scope: EmbeddingScope<'_>) -> Result<(), String> {
+    let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let is_index = name.to_str().is_some_and(|name| {
-            name.strip_suffix(".json").is_some_and(|stem| {
-                stem.len() == 64
-                    && stem
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-            })
-        });
-        if is_index && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        let Some(owner) = name.to_str().and_then(embedding_owner) else {
+            continue;
+        };
+        let selected = match scope {
+            EmbeddingScope::All => true,
+            EmbeddingScope::Document(sha) => owner == Some(sha),
+            EmbeddingScope::Unassigned => owner.is_none(),
+        };
+        if selected && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             fs::remove_file(entry.path())
                 .map_err(|error| format!("Could not clear the embedding cache: {error}"))?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn clear_embedding_cache(
+    app_data: &Path,
+    scope: EmbeddingScope<'_>,
+) -> Result<(), String> {
+    clear_embeddings_in(&app_data.join(EMBEDDING_CACHE_DIR), scope)
+}
+
+/// Embeddings per document, largest first; `sha256` is None for files that
+/// record no document. `name` comes from the library when it has the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DocumentUsage {
+    pub(crate) sha256: Option<String>,
+    pub(crate) name: Option<String>,
+    pub(crate) bytes: u64,
+    pub(crate) files: u64,
+}
+
+fn embeddings_by_document(app_data: &Path) -> Vec<DocumentUsage> {
+    let names: std::collections::HashMap<String, String> =
+        crate::library::load_library(&app_data.join(crate::library::LIBRARY_FILE))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| (entry.source_sha256, entry.source_name))
+            .collect();
+    let mut groups: std::collections::HashMap<Option<String>, DocumentUsage> =
+        std::collections::HashMap::new();
+    let Ok(entries) = fs::read_dir(app_data.join(EMBEDDING_CACHE_DIR)) else {
+        return Vec::new();
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(owner) = name.to_str().and_then(embedding_owner) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let owner = owner.map(str::to_owned);
+        let group = groups
+            .entry(owner.clone())
+            .or_insert_with(|| DocumentUsage {
+                name: owner.as_ref().and_then(|sha| names.get(sha).cloned()),
+                sha256: owner,
+                ..DocumentUsage::default()
+            });
+        group.files += 1;
+        group.bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+    }
+    let mut groups: Vec<DocumentUsage> = groups.into_values().collect();
+    groups.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.sha256.cmp(&b.sha256)));
+    groups
+}
+
+/// The embedding cache of Sonara 1.x and the CLI, `~/.cache/sonara/embeddings`,
+/// when `SONARA_CACHE_DIR` does not move it. The 2.x app no longer uses it;
+/// the CLI still does, so it is only ever cleared on request.
+pub(crate) fn legacy_embedding_dir() -> Option<PathBuf> {
+    if std::env::var_os("SONARA_CACHE_DIR").is_some() {
+        return None;
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(
+        PathBuf::from(home)
+            .join(".cache")
+            .join("sonara")
+            .join("embeddings"),
+    )
+}
+
+/// Size of the embedding files in `dir` (other files are not counted).
+fn embedding_files_usage(dir: &Path) -> DirUsage {
+    let mut usage = DirUsage::default();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return usage;
+    };
+    for entry in entries.flatten() {
+        let ours = entry
+            .file_name()
+            .to_str()
+            .and_then(embedding_owner)
+            .is_some();
+        if ours && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            usage.files += 1;
+            usage.bytes += entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        }
+    }
+    usage
 }
 
 /// Remove one run directory, as after a cancelled or failed run.
@@ -257,13 +384,58 @@ mod tests {
         assert_eq!(usage.sessions, DirUsage { bytes: 7, files: 1 });
 
         clear_audio_cache(&root).unwrap();
-        clear_embedding_cache(&root).unwrap();
+        clear_embedding_cache(&root, EmbeddingScope::All).unwrap();
         assert!(!audio_cache_dir(&root).exists());
         assert!(!index.exists());
         assert!(other.exists());
         assert!(run.join("audio_chunks.json").exists());
         // Clearing what is already gone is fine.
         clear_audio_cache(&root).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn embeddings_are_grouped_and_cleared_per_document() {
+        let root = std::env::temp_dir().join(format!("sonara-embed-{}", make_job_id()));
+        let dir = root.join(EMBEDDING_CACHE_DIR);
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let digest = |n: char| n.to_string().repeat(64);
+        fs::write(dir.join(format!("{a}-{}.json", digest('1'))), [0u8; 30]).unwrap();
+        fs::write(dir.join(format!("{a}-{}.json", digest('2'))), [0u8; 30]).unwrap();
+        fs::write(dir.join(format!("{b}-{}.json", digest('3'))), [0u8; 10]).unwrap();
+        fs::write(dir.join(format!("{}.json", digest('4'))), [0u8; 5]).unwrap();
+        fs::write(dir.join("notes.json"), b"{}").unwrap();
+        fs::write(
+            root.join(crate::library::LIBRARY_FILE),
+            serde_json::json!({"version": 2, "entries": []}).to_string(),
+        )
+        .unwrap();
+
+        let groups = embeddings_by_document(&root);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(
+            (
+                groups[0].sha256.as_deref(),
+                groups[0].bytes,
+                groups[0].files
+            ),
+            (Some(a.as_str()), 60, 2)
+        );
+        assert_eq!(groups[2].sha256, None);
+
+        clear_embedding_cache(&root, EmbeddingScope::Document(&a)).unwrap();
+        let left: Vec<Option<String>> = embeddings_by_document(&root)
+            .into_iter()
+            .map(|g| g.sha256)
+            .collect();
+        assert_eq!(left, vec![Some(b.clone()), None]);
+        clear_embedding_cache(&root, EmbeddingScope::Unassigned).unwrap();
+        assert_eq!(embeddings_by_document(&root).len(), 1);
+        assert!(
+            dir.join("notes.json").exists(),
+            "other files are never touched"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -545,9 +545,12 @@ def ask_with_citations(
     *,
     page_label: str = "page",
     embed: Callable[[str], list[float]] | None = None,
+    document_sha: str | None = None,
 ) -> dict[str, Any]:
     """Answer from document passages; return the answer and what it cites."""
-    sent = select_context_passages(config, question, [passage.text for passage in passages], embed=embed)
+    sent = select_context_passages(
+        config, question, [passage.text for passage in passages], embed=embed, document_sha=document_sha
+    )
     context = format_passages([passage.text for passage in passages], sent)
     messages = _ask_messages(question, context, history)
     answer = chat_completion(config, messages, max_tokens=max(config.max_tokens, 1024))
@@ -656,6 +659,7 @@ def rank_passages(
     passages: list[str],
     *,
     embed: Callable[[str], list[float]] | None = None,
+    document_sha: str | None = None,
 ) -> list[int]:
     """All passage indexes, best first.
 
@@ -677,6 +681,7 @@ def rank_passages(
                 cache_key="\0".join((config.embedding_endpoint or config.endpoint, model, "nomic-task-prefixes-v1" if nomic else "plain-text-v1")),
                 document_prefix="search_document: " if nomic else "",
                 max_cache_bytes=_embedding_cache_budget(),
+                document_sha=document_sha,
             )
             rankings.append(index.rank(embed(f"search_query: {question}" if nomic else question)))
         except RuntimeError as exc:
@@ -711,6 +716,7 @@ def select_context_passages(
     top_k: int = 6,
     budget_chars: int | None = None,
     embed: Callable[[str], list[float]] | None = None,
+    document_sha: str | None = None,
 ) -> list[int]:
     """Indexes of the passages to send: all of them if they fit, else the best matches."""
     budget = budget_chars or context_budget_chars(config)
@@ -718,7 +724,7 @@ def select_context_passages(
         return []
     if sum(len(passage) + 20 for passage in passages) <= budget:
         return list(range(len(passages)))
-    ranking = rank_passages(config, question, passages, embed=embed)
+    ranking = rank_passages(config, question, passages, embed=embed, document_sha=document_sha)
     return select_passages(passages, ranking, budget, top_k=top_k)
 
 
@@ -735,7 +741,7 @@ _SUMMARY_SYSTEM = (
 )
 
 
-def _final_summary_prompt(mode: str, text: str, *, from_sections: bool) -> str:
+def _final_summary_prompt(mode: str, text: str, *, from_sections: bool, cite_note: str = "") -> str:
     source = "the following section summaries of one document, in order" if from_sections else "the following document"
     if mode == "takeaways":
         task = (
@@ -754,30 +760,38 @@ def _final_summary_prompt(mode: str, text: str, *, from_sections: bool) -> str:
             "Include: 1) Brief Overview (2 sentences), 2) Top 3 Takeaways (bullet points). "
             "Do NOT output <think> tags or preface — start directly with the summary:"
         )
-    return f"{task}\n\n{text}"
+    return f"{task}{cite_note}\n\n{text}"
 
 
-def _section_windows(text: str, budget: int) -> list[str]:
-    """Consecutive, paragraph-aligned windows of at most ``budget`` characters."""
-    windows: list[str] = []
-    current = ""
-    for passage in chunk_document(text):
-        if current and len(current) + len(passage) + 2 > budget:
+def _passage_windows(sizes: list[int], budget: int) -> list[list[int]]:
+    """Consecutive groups of passage indexes whose sizes fit ``budget``."""
+    windows: list[list[int]] = []
+    current: list[int] = []
+    used = 0
+    for index, size in enumerate(sizes):
+        if current and used + size > budget:
             windows.append(current)
-            current = ""
-        current = f"{current}\n\n{passage}".strip()
+            current, used = [], 0
+        current.append(index)
+        used += size
     if current:
         windows.append(current)
     return windows
 
 
-def _spread(items: list[str], count: int) -> list[int]:
+def _spread(items: list, count: int) -> list[int]:
     """``count`` indexes spread evenly over ``items``, first and last included."""
     if len(items) <= count:
         return list(range(len(items)))
     if count == 1:
         return [0]
     return sorted({round(i * (len(items) - 1) / (count - 1)) for i in range(count)})
+
+
+_CITE_INSTRUCTION = (
+    " Cite the passages each point comes from by their labels, such as [Passage 2]."
+    " Do not invent labels."
+)
 
 
 def summarize_document(
@@ -787,32 +801,75 @@ def summarize_document(
     *,
     clock: Callable[[], float] = time.monotonic,
 ) -> str:
-    """Executive summary, key takeaways, or an explanation of the document.
+    """Executive summary, key takeaways, or an explanation of plain text.
 
-    A document that fits the context budget is summarised in one request.
-    A longer one is split into windows; up to ``SUMMARY_MAX_SECTIONS``
+    See ``_summarize`` for how a long text is covered. No citations: used
+    for text without locations, such as a selected passage.
+    """
+    summary, _ = _summarize(config, chunk_document(doc_text.strip()), mode, cite=False, clock=clock)
+    return summary
+
+
+def summarize_with_citations(
+    config: LlmConfig,
+    passages: list[Passage],
+    mode: str = "summary",
+    *,
+    page_label: str = "page",
+    clock: Callable[[], float] = time.monotonic,
+) -> dict[str, Any]:
+    """Summary of a document's passages, and the passages it cites."""
+    summary, sent = _summarize(config, [passage.text for passage in passages], mode, cite=True, clock=clock)
+    return {"summary": summary, "citations": citations_for(summary, passages, sent, page_label=page_label)}
+
+
+def _summarize(
+    config: LlmConfig,
+    texts: list[str],
+    mode: str,
+    *,
+    cite: bool,
+    clock: Callable[[], float],
+) -> tuple[str, list[int]]:
+    """The summary and the indexes of the passages the model was given.
+
+    Passages that fit the context budget are summarised in one request.
+    More are split into consecutive windows; up to ``SUMMARY_MAX_SECTIONS``
     windows, spread across the document, are summarised and then combined.
     When windows had to be skipped, or the time budget ran out, the result
-    says how much of the document it covers.
+    says how much of the document it covers. With ``cite``, passages carry
+    ``[Passage n]`` labels (their position in the whole document), section
+    summaries keep them, and so the final summary can cite them.
     """
-    text = doc_text.strip()
     budget = context_budget_chars(config)
     token_budget = max(config.max_tokens, 1024)
+    label_cost = 20 if cite else 2
 
     def complete(prompt: str, max_tokens: int, timeout: float) -> str:
         messages = [{"role": "system", "content": _SUMMARY_SYSTEM}, {"role": "user", "content": prompt}]
         return chat_completion(config, messages, max_tokens=max_tokens, timeout=timeout)
 
-    if len(text) <= budget:
-        return complete(_final_summary_prompt(mode, text, from_sections=False), token_budget, 60.0)
+    def render(indexes: list[int]) -> str:
+        if cite:
+            return format_passages(texts, indexes)
+        return "\n\n".join(texts[index] for index in indexes)
 
-    windows = _section_windows(text, budget)
+    cite_note = _CITE_INSTRUCTION if cite else ""
+    sizes = [len(text) + label_cost for text in texts]
+    if sum(sizes) <= budget:
+        everything = list(range(len(texts)))
+        prompt = _final_summary_prompt(mode, render(everything), from_sections=False, cite_note=cite_note)
+        return complete(prompt, token_budget, 60.0), everything
+
+    windows = _passage_windows(sizes, budget)
     chosen = _spread(windows, SUMMARY_MAX_SECTIONS)
     deadline = clock() + SUMMARY_TIME_BUDGET_SECONDS
     # Keep time for the combining request.
     reserve = SUMMARY_TIME_BUDGET_SECONDS / (len(chosen) + 1)
     partials: list[str] = []
+    sent: list[int] = []
     covered = 0
+    keep_labels = " Keep the [Passage n] label after each point it comes from." if cite else ""
     for position, index in enumerate(chosen, start=1):
         remaining = deadline - clock() - reserve
         if partials and remaining < 5:
@@ -820,11 +877,12 @@ def summarize_document(
         prompt = (
             f"This is section {position} of {len(chosen)} of a longer document. "
             "Summarise its main points in at most 120 words as plain sentences. "
-            "Keep names, numbers and conclusions. No preface:\n\n"
-            f"{windows[index]}"
+            f"Keep names, numbers and conclusions.{keep_labels} No preface:\n\n"
+            f"{render(windows[index])}"
         )
         partials.append(f"Section {position}: " + complete(prompt, SECTION_SUMMARY_TOKENS, max(5.0, min(60.0, remaining))))
-        covered += len(windows[index])
+        sent.extend(windows[index])
+        covered += sum(len(texts[i]) for i in windows[index])
 
     combined = "\n\n".join(partials)
     while len(combined) > budget and len(partials) > 1:
@@ -833,14 +891,19 @@ def summarize_document(
         partials = [p[: budget // len(partials)] for p in partials]
         combined = "\n\n".join(partials)
     remaining = max(5.0, min(60.0, deadline - clock()))
-    summary = complete(_final_summary_prompt(mode, combined[:budget], from_sections=True), token_budget, remaining)
-    share = covered / max(1, sum(len(window) for window in windows))
+    final_note = " Keep the [Passage n] labels from the section summaries next to the points they support." if cite else ""
+    summary = complete(
+        _final_summary_prompt(mode, combined[:budget], from_sections=True, cite_note=final_note),
+        token_budget,
+        remaining,
+    )
+    share = covered / max(1, sum(len(text) for text in texts))
     if share < 0.995:
         summary += (
             f"\n\n_Summary based on {len(partials)} of {len(windows)} sections "
             f"(about {share:.0%} of the text), spread across the document._"
         )
-    return summary
+    return summary, sent
 
 
 # Rust caps RPC responses at 16 MiB; refuse larger text files before reading them.
@@ -863,8 +926,15 @@ def page_label_for(extractor: str) -> str:
     return "page" if extractor.startswith(_PAGED_EXTRACTORS) else "section"
 
 
-def load_document_blocks(target_path: str) -> tuple[list[dict[str, Any]], str]:
-    """Blocks and extractor name for a session directory or a document file.
+@dataclass(frozen=True)
+class LoadedDocument:
+    blocks: list[dict[str, Any]]
+    extractor: str
+    source_sha256: str | None
+
+
+def load_document_blocks(target_path: str) -> LoadedDocument:
+    """Blocks, extractor and hash for a session directory or a document file.
 
     A session directory's ``extracted_document.json`` is read; any other file
     is extracted. Raises ``ValueError`` with a user-facing message.
@@ -881,7 +951,12 @@ def load_document_blocks(target_path: str) -> tuple[list[dict[str, Any]], str]:
         blocks = data.get("blocks") if isinstance(data, dict) else None
         if not isinstance(blocks, list):
             raise ValueError("extracted_document.json has no blocks.")
-        return [block for block in blocks if isinstance(block, dict)], str(data.get("extractor", ""))
+        sha = data.get("source_sha256")
+        return LoadedDocument(
+            [block for block in blocks if isinstance(block, dict)],
+            str(data.get("extractor", "")),
+            sha if isinstance(sha, str) else None,
+        )
     if p.is_file():
         from sonara import extract_document
 
@@ -889,19 +964,21 @@ def load_document_blocks(target_path: str) -> tuple[list[dict[str, Any]], str]:
             document = extract_document(p)
         except Exception as exc:
             raise ValueError(f"Failed extracting document text from {p.name}: {exc}") from exc
-        return document.to_dict()["blocks"], document.extractor
+        return LoadedDocument(document.to_dict()["blocks"], document.extractor, document.source_sha256)
     raise ValueError(f"Path not found: {target_path}")
 
 
-def document_passages(target_path: str) -> tuple[list[Passage], str]:
-    """Retrieval passages with provenance, and how to label their pages."""
-    blocks, extractor = load_document_blocks(target_path)
-    return chunk_blocks(blocks), page_label_for(extractor)
+@dataclass(frozen=True)
+class DocumentPassages:
+    passages: list[Passage]
+    page_label: str
+    source_sha256: str | None
 
 
-def document_plain_text(target_path: str) -> str:
-    blocks, _ = load_document_blocks(target_path)
-    return "\n\n".join(block["text"] for block in blocks if isinstance(block.get("text"), str) and block["text"])
+def document_passages(target_path: str) -> DocumentPassages:
+    """Retrieval passages with provenance, how to label their pages, and the hash."""
+    loaded = load_document_blocks(target_path)
+    return DocumentPassages(chunk_blocks(loaded.blocks), page_label_for(loaded.extractor), loaded.source_sha256)
 
 
 def extract_text_from_target(target_path: str) -> dict[str, Any]:
@@ -965,25 +1042,31 @@ def rpc_handler(request: dict[str, Any]) -> dict[str, Any]:
             # The backend names the open document; passages keep their
             # location so the answer's citations can point into it.
             try:
-                passages, page_label = document_passages(document)
+                loaded = document_passages(document)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-            return {"ok": True, **ask_with_citations(config, question, passages, history, page_label=page_label)}
+            answer = ask_with_citations(
+                config, question, loaded.passages, history,
+                page_label=loaded.page_label, document_sha=loaded.source_sha256,
+            )
+            return {"ok": True, **answer}
         context = str(request.get("context", ""))
         answer = ask_document(config, question, context, history)
         return {"ok": True, "answer": answer, "citations": []}
 
     if action == "summarize":
         text = str(request.get("text", ""))
+        mode = str(request.get("mode", "summary"))
         document = request.get("document")
         if isinstance(document, str) and document:
+            # The open document: a summary that cites its passages.
             try:
-                text = document_plain_text(document)
+                loaded = document_passages(document)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
-        mode = str(request.get("mode", "summary"))
+            return {"ok": True, **summarize_with_citations(config, loaded.passages, mode, page_label=loaded.page_label)}
         summary = summarize_document(config, text, mode)
-        return {"ok": True, "summary": summary}
+        return {"ok": True, "summary": summary, "citations": []}
 
     if action == "get_document_text":
         path = str(request.get("path", ""))
