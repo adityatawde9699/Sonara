@@ -637,7 +637,7 @@ pub(crate) fn validate_progress_shape(progress: &Progress) -> Result<(), String>
 }
 
 /// The extracted document as blocks, for the read-along view.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReaderDocument {
     pub(crate) source_sha256: String,
@@ -657,7 +657,7 @@ pub(crate) fn page_label_for(extractor: &str) -> &'static str {
     }
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ReaderBlock {
     pub(crate) id: String,
@@ -665,6 +665,50 @@ pub(crate) struct ReaderBlock {
     pub(crate) text: String,
     /// One-based source page, when the extractor recorded one.
     pub(crate) page: Option<u32>,
+    /// 1 (top) to 6 for headings, from the markup the extractor saw; None
+    /// for other blocks. Headings found only by their look (PDF, plain
+    /// text) are level 1.
+    pub(crate) level: Option<u8>,
+    /// Where the block is on its page, as fractions of the page's width and
+    /// height: left, top, right, bottom. Only for real pages (PDF).
+    pub(crate) region: Option<[f32; 4]>,
+}
+
+/// A block's box as fractions of its page, from the extractor's points.
+fn page_region(source: &serde_json::Value) -> Option<[f32; 4]> {
+    let number = |name: &str| source.get(name).and_then(serde_json::Value::as_f64);
+    let (width, height) = (number("page_width")?, number("page_height")?);
+    if !(width > 0.0 && height > 0.0) {
+        return None;
+    }
+    let fraction = |value: f64, extent: f64| (value / extent).clamp(0.0, 1.0) as f32;
+    let region = [
+        fraction(number("x_min")?, width),
+        fraction(number("y_min")?, height),
+        fraction(number("x_max")?, width),
+        fraction(number("y_max")?, height),
+    ];
+    (region[2] > region[0] && region[3] > region[1]).then_some(region)
+}
+
+/// A heading's level from how the extractor recognised it.
+fn heading_level(kind_source: &str, text: &str) -> u8 {
+    let digit = |s: &str| s.parse::<u8>().ok().filter(|level| (1..=6).contains(level));
+    if let Some(tag) = kind_source.strip_prefix("epub_h") {
+        return digit(tag).unwrap_or(1);
+    }
+    if let Some(level) = kind_source.strip_prefix("docx_heading_style_") {
+        return digit(level).unwrap_or(1);
+    }
+    match kind_source {
+        "txt_markdown_heading" => {
+            let hashes = text.chars().take_while(|c| *c == '#').count();
+            u8::try_from(hashes.clamp(1, 6)).unwrap_or(1)
+        }
+        // "Title\n=====" is level 1, "Title\n-----" level 2.
+        "txt_setext_heading" if text.trim_end().ends_with('-') => 2,
+        _ => 1,
+    }
 }
 
 /// Same cap as the text the assistant may read (llm_client.py).
@@ -694,20 +738,42 @@ pub(crate) fn load_reader_document(
     if source_sha256 != expected_sha256 {
         return Err("The extracted text belongs to a different document.".to_owned());
     }
+    let extractor = value
+        .get("extractor")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let real_pages = page_label_for(extractor) == "page";
     let blocks = value
         .get("blocks")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "The extracted document has no text blocks.".to_owned())?
         .iter()
         .filter_map(|block| {
+            let kind = block
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("paragraph");
+            let kind_source = block
+                .get("kind_source")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            let text = block.get("text")?.as_str()?;
+            // A DOCX table row is narrated as a paragraph; the reader shows it as a row.
+            let shown_kind = if kind_source == "docx_table_row" {
+                "table_row"
+            } else {
+                kind
+            };
             Some(ReaderBlock {
                 id: block.get("id")?.as_str()?.to_owned(),
-                kind: block
-                    .get("kind")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("paragraph")
-                    .to_owned(),
-                text: block.get("text")?.as_str()?.to_owned(),
+                kind: shown_kind.to_owned(),
+                level: (kind == "heading").then(|| heading_level(kind_source, text)),
+                region: if real_pages {
+                    block.get("source").and_then(page_region)
+                } else {
+                    None
+                },
+                text: text.to_owned(),
                 page: block
                     .pointer("/source/page")
                     .and_then(serde_json::Value::as_u64)
@@ -716,10 +782,6 @@ pub(crate) fn load_reader_document(
             })
         })
         .collect();
-    let extractor = value
-        .get("extractor")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default();
     Ok(ReaderDocument {
         source_sha256: source_sha256.to_owned(),
         page_label: page_label_for(extractor),
@@ -756,6 +818,21 @@ mod tests {
         assert_eq!(document.blocks[0].page, Some(3));
         assert_eq!(document.blocks[1].page, None);
         assert_eq!(document.page_label, "page");
+        assert_eq!(document.blocks[0].level, Some(1));
+        assert_eq!(document.blocks[1].level, None);
+        assert_eq!(document.blocks[0].region, None); // no box recorded
+        assert_eq!(
+            page_region(
+                &serde_json::json!({"page": 1, "page_width": 200.0, "page_height": 100.0, "x_min": 20.0, "y_min": 10.0, "x_max": 220.0, "y_max": 30.0})
+            ),
+            Some([0.1, 0.1, 1.0, 0.3])
+        );
+        assert_eq!(
+            page_region(
+                &serde_json::json!({"page_width": 0.0, "page_height": 100.0, "x_min": 0.0, "y_min": 0.0, "x_max": 1.0, "y_max": 1.0})
+            ),
+            None
+        );
         assert_eq!(page_label_for("Native EPUB reader"), "section");
         assert!(load_reader_document(&root, &"d".repeat(64)).is_err());
         let _ = fs::remove_dir_all(&root);
@@ -1082,5 +1159,18 @@ mod tests {
         assert_eq!(restored.offset_seconds, 12.75);
         assert_eq!(restored.playback_rate, 1.2);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn heading_levels_come_from_the_markup() {
+        assert_eq!(heading_level("epub_h3", "Sampling"), 3);
+        assert_eq!(heading_level("docx_heading_style_2", "Methods"), 2);
+        assert_eq!(heading_level("docx_heading_style", "Old document"), 1);
+        assert_eq!(heading_level("txt_markdown_heading", "## Methods"), 2);
+        assert_eq!(heading_level("txt_markdown_heading", "######## Deep"), 6);
+        assert_eq!(heading_level("txt_setext_heading", "Results\n-------"), 2);
+        assert_eq!(heading_level("txt_setext_heading", "Results\n======="), 1);
+        assert_eq!(heading_level("relative_line_height", "INTRODUCTION"), 1);
+        assert_eq!(heading_level("epub_h9", "Odd"), 1);
     }
 }

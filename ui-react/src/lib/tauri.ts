@@ -56,6 +56,10 @@ export interface ReaderBlock {
   text: string;
   /** One-based source page, when the extractor recorded one. */
   page?: number | null;
+  /** 1 (top) to 6 for headings; absent for other blocks. */
+  level?: number | null;
+  /** Where the block sits on its PDF page, as fractions: left, top, right, bottom. */
+  region?: [number, number, number, number] | null;
 }
 
 /** "page" for real PDF pages; "section" for the virtual pages of other formats. */
@@ -284,6 +288,11 @@ export async function onModelDownloadProgress(
 /** The open document as blocks, matching the passages' source spans. */
 export async function getReaderDocument(): Promise<ReaderDocument> {
   return invoke<ReaderDocument>("get_reader_document");
+}
+
+/** PNG bytes of a page of the open PDF, `width` pixels wide. */
+export async function renderPdfPage(page: number, width: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("render_pdf_page", { page, width });
 }
 
 export async function listVoices(): Promise<VoiceInfo[]> {

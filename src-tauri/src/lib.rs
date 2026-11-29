@@ -15,6 +15,7 @@ mod llm_rpc;
 mod llm_server;
 mod migrate;
 mod models;
+mod pdf_pages;
 mod pickers;
 mod portal;
 mod power;
@@ -402,6 +403,66 @@ async fn get_reader_document(app: AppHandle) -> Result<session::ReaderDocument, 
     })
     .await
     .map_err(|error| format!("Reader document task failed: {error}"))?
+}
+
+/// A picture of page `page` of the open PDF, `width` pixels wide, as PNG
+/// bytes. See pdf_pages.rs.
+#[tauri::command]
+async fn render_pdf_page(
+    app: AppHandle,
+    page: u32,
+    width: u32,
+) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let session =
+            listening_session(&state)?.ok_or_else(|| "No document is open.".to_owned())?;
+        if page == 0 || session.page_count.is_some_and(|count| page > count) {
+            return Err(format!("This document has no page {page}."));
+        }
+        // The library knows where a prepared document came from; a document
+        // still being prepared is the one selected.
+        let source = with_library(&app, |path| {
+            library::find_source_path(path, &session.source_sha256)
+        })
+        .ok()
+        .flatten()
+        .or_else(|| {
+            state
+                .selected_document
+                .lock()
+                .ok()
+                .and_then(|path| path.clone())
+        })
+        .ok_or_else(|| "Sonara does not know where this PDF is.".to_owned())?;
+        let is_pdf = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+        if !is_pdf {
+            return Err("Only PDF documents have original pages to show.".to_owned());
+        }
+        pdf_pages::unchanged_since_extraction(
+            &source,
+            &session.dir.join("extracted_document.json"),
+        )?;
+        let runtime = resolve_runtime(Some(&app))?;
+        let scratch = app_data_dir(&app)?.join("page-render");
+        let png = pdf_pages::render(
+            &app.state::<pdf_pages::PageCache>(),
+            &pdf_pages::PageRequest {
+                runtime: &runtime,
+                source: &source,
+                sha256: &session.source_sha256,
+                page,
+                width,
+                scratch: &scratch,
+            },
+        )?;
+        Ok(tauri::ipc::Response::new(png.as_ref().clone()))
+    })
+    .await
+    .map_err(|error| format!("Page drawing task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -1400,6 +1461,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .manage(desktop::Desktop::default())
         .manage(AppState::default())
+        .manage(pdf_pages::PageCache::default())
         .manage(models::ModelDownloads::default())
         .invoke_handler(tauri::generate_handler![
             pick_document,
@@ -1416,6 +1478,7 @@ pub fn run() {
             install_model,
             cancel_model_download,
             get_reader_document,
+            render_pdf_page,
             llm_test_connection,
             llm_chat,
             llm_summarize,

@@ -15,6 +15,7 @@ const SHORTCUTS = [
   { key: "↓ / [", description: "Decrease listening speed (-0.1×)" },
   { key: "Home", description: "Jump to beginning of document" },
   { key: "End", description: "Jump to end of document" },
+  { key: "Alt + ↓ / ↑", description: "Next or previous heading in the reading view" },
   { key: "A", description: "Open or close the document assistant" },
   { key: "Ctrl / ⌘ + K", description: "Search your library" },
   { key: "F11", description: "Full screen" },

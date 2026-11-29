@@ -34,7 +34,7 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 | No tray library | Sonara run in `bwrap` with `libappindicator3` masked | starts, logs "the system tray is unavailable", exits cleanly on SIGTERM |
 | Window growth on Wayland | three relaunches | the size stays the same (the window-state plugin grew it by the header bar and shadow each launch, so it was replaced) |
 | `.deb` | `tauri build --debug --bundles deb` with the pinned CLI 2.10.1 | `Exec=sonara-desktop %F` with the five MIME types; `desktop-file-validate` passes |
-| Unit tests | `cargo test`, `npm test` | Rust 75 pass (1 ignored), frontend 142 pass, Python 266 (7 skipped) |
+| Unit tests | `cargo test`, `npm test` | Rust 78 pass (2 ignored), frontend 150 pass, Python 267 (7 skipped) |
 | Lint and format | `cargo clippy --all-targets -D warnings`, `cargo fmt --check`, `tsc -b`, `npm run lint` | clean; the three `ReaderPanel.tsx` lint warnings were already there before this work |
 | Audit | `cargo audit` against master's lockfile | no new advisories; the new crates are in `THIRD_PARTY_RUST.md` |
 
@@ -50,6 +50,20 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 | A media error partway through a passage | Retry continues from where it failed (before, from where the passage was loaded) | Unit test |
 | Sonara is killed or quits while preparing speech | No worker outlives it. The next launch reopens the document with an explanation; preparing it again reuses the finished passages (26 of 40 ready in 0.4 s, against 2.3 s for the first 5) and resumes paused where the listener was. The record (`interrupted-job.json`) is offered once, and cancelling or finishing removes it | `e2e/desktop-integration.mjs` step 6 |
 | A document opened at launch when a previous session exists | Shown after the session is restored, instead of being replaced by it. This was a Phase 1 bug the new end-to-end step found | Unit test that fails without the fix; the end-to-end step |
+
+## Reader (Phase 3)
+
+| Area | Behaviour | How it was checked |
+|---|---|---|
+| Structure | Headings, list items, quotes, footnotes and DOCX table rows are shown as such instead of as plain paragraphs. Heading levels come from the markup the extractor saw: EPUB `h1`–`h6`, DOCX `Heading N` (recorded by `document.py` from this version), Markdown `#` and setext underlines. Headings that PDF and plain-text extraction find only by their look are level 1 | Rust and Python unit tests; screenshots of a DOCX and a PDF made by LibreOffice |
+| Outline | Contents lists the headings, indented by level, with page numbers for PDFs, and marks the section being read or shown. Choosing one shows it without touching playback. Alt+↓ and Alt+↑ move between headings. There is no Contents button for a document without headings | Unit tests; screenshots |
+| Pages | A PDF is paged by its real pages, with a Go to page box, instead of groups of 28 blocks. Other formats keep sections | Unit tests |
+| Original PDF page | Page shows the page itself, drawn on this device by the bundled `pdftoppm` (`pdf_pages.rs`), with the passage being read outlined from the extractor's boxes. A block that starts a passage can be clicked to listen from it. Zoom from 60 to 200 %. The last eight pages drawn are kept in memory. The page is drawn only if the PDF has not changed since it was extracted; otherwise, or if the file has moved, the reader says so and offers the text | Unit tests; `render_pdf_page` against the system Poppler (ignored test); screenshot while playing, with passage 2 outlined in place |
+| Word highlighting | Word timing reported by the engine (a voice exported with alignments) is highlighted unless turned off. Timing Sonara estimates (stock Piper voices, Kokoro) is now off unless turned on, and the button says "estimated", as the specification asks not to present invented timing as real. The choice is remembered separately for each kind | Unit tests; the smoke test turns the estimate on and checks the words move forward |
+
+The extracted text of a PDF is still not the PDF: in the sample, detecting headings by line height missed a third-level heading, and Poppler joined two list items into one block. The page view is the faithful one; the text view says it is extracted text.
+
+Not done: the PDF's own bookmarks (no bundled tool reads them; `pdftotext` and `pdftoppm` are the only Poppler tools shipped), tables, figures and equations as structure in the text view (they are visible in the page view), and sentence-level highlighting (no engine reports sentence times; the passage is already the unit that is timed exactly).
 
 ## Not verified
 

@@ -5,7 +5,7 @@
 ## Changes made in this review
 
 - DOCX/EPUB use ZIP containers, so the existing 100 MiB compressed input limit did not bound decompressed text. Extraction now rejects archives with more than 10,000 entries, individual text members over 32 MiB, and cumulative EPUB text over 200 MiB. Reads are capped even if an archive member's declared size is misleading. Regression tests cover member, cumulative, and entry-count limits.
-- The React UI uses local/system fonts and makes no Google Fonts requests. The desktop CSP no longer grants Google origins access for connections, styles, or fonts. Tauri IPC and the loopback audio `media-src` remain explicitly allowed.
+- The React UI uses local/system fonts and makes no Google Fonts requests. The desktop CSP no longer grants Google origins access for connections, styles, or fonts. Tauri IPC and the loopback audio `media-src` remain explicitly allowed. `img-src` also allows `blob:`, for the reader's PDF page view: `render_pdf_page` returns PNG bytes of a page of the open session's own document (the webview names a page number, never a path), and the page shows them through an object URL its own script creates. No other directive changed.
 - Existing subprocess execution passes argument arrays rather than constructing shell commands. The primary Piper worker receives text via stdin; the compatibility path uses a temporary text file. Review changes should preserve these boundaries.
 
 ## Existing controls observed

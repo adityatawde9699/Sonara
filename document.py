@@ -526,7 +526,10 @@ def _collect_docx_blocks(container: ElementTree.Element, blocks: list[tuple[str,
             style = elem.find(f"{_W}pPr/{_W}pStyle")
             style_name = (style.get(f"{_W}val", "") if style is not None else "").lower()
             if "heading" in style_name or "title" in style_name:
-                kind, kind_source = "heading", "docx_heading_style"
+                # "Heading2" → level 2; Title is level 1 and Subtitle level 2.
+                level = re.search(r"heading\s*([1-9])", style_name)
+                depth = int(level.group(1)) if level else (2 if "subtitle" in style_name else 1)
+                kind, kind_source = "heading", f"docx_heading_style_{depth}"
             elif elem.find(f"{_W}pPr/{_W}numPr") is not None:
                 kind, kind_source = "list_item", "docx_list_style"
             blocks.append((text, kind, kind_source))

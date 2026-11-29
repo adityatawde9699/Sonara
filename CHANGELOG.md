@@ -15,6 +15,12 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - Optional launch at login, off by default, starting in the tray.
 - The OS media controls (MPRIS on Linux) show the document and passage and control playback.
 - F11 toggles full screen.
+- The reading view shows headings, lists, quotes and tables as such, and has a Contents outline (Alt+↓ and Alt+↑ move between headings).
+- PDFs are read page by page, with a Go to page box, and can be shown as the original pages, drawn on this device, with the passage being read outlined. Click a paragraph on the page to listen from it.
+
+### Changed
+
+- Word highlighting with estimated timing (the stock Piper voices and Kokoro) is off until you turn it on, and the button says the timing is estimated. Voices that report word timing still highlight words by default.
 
 ### Fixed
 
