@@ -8,7 +8,8 @@ import sys
 import wave
 from pathlib import Path
 
-from audio_processing import apply_fades, float_to_pcm16, pcm16_to_float, trim_silence
+from audio_processing import apply_fades, float_to_pcm16, pcm16_to_float, trim_bounds
+from word_timing import piper_word_samples
 
 
 PIPER_SENTENCE_PAUSE_MS = 200
@@ -77,7 +78,9 @@ def main() -> int:
                 wav_file.setframerate(voice.config.sample_rate)
                 wav_file.setsampwidth(2)
                 wav_file.setnchannels(1)
-                _write_sentences_with_pauses(voice, text, wav_file, config, sentence_pause_ms)
+                words = _write_sentences_with_pauses(
+                    voice, text, wav_file, config, sentence_pause_ms, alignments=request.get("alignments") is True,
+                )
                 if wav_file.tell() == 0:
                     # Text contained only punctuation/symbols with no speakable phonemes (e.g. "...", "---", "•").
                     # Emit a brief slice of silence (0.1s) so the chunk is a valid, playable audio file.
@@ -91,6 +94,9 @@ def main() -> int:
                     "sample_rate": wav_file.getframerate(),
                     "channels": wav_file.getnchannels(),
                     "sample_width_bytes": wav_file.getsampwidth(),
+                    # Word (start, end) samples in this file, when the voice
+                    # reports phoneme alignments; else absent.
+                    **({"word_samples": words} if words else {}),
                 })
         except Exception as exc:
             try:
@@ -116,31 +122,59 @@ def _sentence_pause_ms(value) -> int:
     return int(round(value))
 
 
-def _trimmed_sentence(audio: bytes, sample_rate: int) -> bytes:
-    """Trim a sentence's built-in edge silence so the planned pause is the real gap."""
-    samples = trim_silence(pcm16_to_float(audio), sample_rate)
-    return float_to_pcm16(apply_fades(samples, sample_rate))
+def _trimmed_sentence(audio: bytes, sample_rate: int) -> tuple[bytes, int]:
+    """Trim a sentence's built-in edge silence so the planned pause is the real gap.
+
+    Returns the audio and how many leading samples were removed.
+    """
+    samples = pcm16_to_float(audio)
+    start, end = trim_bounds(samples, sample_rate)
+    return float_to_pcm16(apply_fades(samples[start:end], sample_rate)), start
 
 
 def _write_sentences_with_pauses(
     voice, text: str, wav_file: wave.Wave_write, config, pause_ms: int = PIPER_SENTENCE_PAUSE_MS,
-) -> None:
-    """Write Piper's sentence chunks with a fixed pause, without a trailing gap."""
-    chunks = iter(voice.synthesize(text, syn_config=config))
+    *, alignments: bool = False,
+) -> list[list[int]] | None:
+    """Write Piper's sentence chunks with a fixed pause, without a trailing gap.
+
+    With ``alignments``, returns each word's (start, end) samples in the
+    written audio and its sound count, or None if the voice does not
+    report alignments.
+    """
+    if alignments:
+        chunks = iter(voice.synthesize(text, syn_config=config, include_alignments=True))
+    else:
+        chunks = iter(voice.synthesize(text, syn_config=config))
     try:
         current = next(chunks)
     except StopIteration:
-        return
+        return None
 
     sample_rate = voice.config.sample_rate
-    silence = bytes(round(sample_rate * pause_ms / 1000) * 2)
+    silence_samples = round(sample_rate * pause_ms / 1000)
+    silence = bytes(silence_samples * 2)
+    words: list[list[int]] | None = [] if alignments else None
+    offset = 0
     while True:
-        wav_file.writeframes(_trimmed_sentence(current.audio_int16_bytes, sample_rate))
+        audio, lead = _trimmed_sentence(current.audio_int16_bytes, sample_rate)
+        length = len(audio) // 2
+        phonemes = getattr(current, "phoneme_alignments", None)
+        if words is not None and phonemes:
+            for start, end, sounds in piper_word_samples((item.phoneme, item.num_samples) for item in phonemes):
+                start = min(max(0, start - lead), length)
+                end = min(max(start, end - lead), length)
+                words.append([offset + start, offset + end, sounds])
+        else:
+            words = None
+        wav_file.writeframes(audio)
+        offset += length
         try:
             current = next(chunks)
         except StopIteration:
-            return
+            return words or None
         wav_file.writeframes(silence)
+        offset += silence_samples
 
 
 def _adjust_variation(value: float, factor: float) -> float:

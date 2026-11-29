@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatBytes } from "../lib/format";
-import { type DirUsage, type StorageUsage, clearCache, storageUsage } from "../lib/tauri";
+import { type CacheKind, type DirUsage, type StorageUsage, clearCache, storageUsage } from "../lib/tauri";
 
 const describe = (usage: DirUsage) =>
   usage.files
@@ -8,10 +8,12 @@ const describe = (usage: DirUsage) =>
     : "Empty";
 
 interface Row {
-  key: "audio" | "embeddings" | null;
+  key: CacheKind | null;
   label: string;
   hint: string;
   usage: (all: StorageUsage) => DirUsage;
+  /** Shown only when it holds something. */
+  optional?: boolean;
 }
 
 const ROWS: Row[] = [
@@ -28,12 +30,21 @@ const ROWS: Row[] = [
     usage: (all) => all.embeddingCache,
   },
   {
+    key: "legacy-embeddings",
+    label: "Old assistant embeddings",
+    hint: "Left in ~/.cache/sonara by Sonara 1.x. The desktop app no longer uses them; the command-line tool still can.",
+    usage: (all) => all.legacyEmbeddings,
+    optional: true,
+  },
+  {
     key: null,
     label: "Current session",
     hint: "The document you are listening to. Replaced when you prepare another.",
     usage: (all) => all.sessions,
   },
 ];
+
+const shortSha = (sha: string) => `${sha.slice(0, 8)}…`;
 
 /** Sizes of Sonara's local data, with controls to clear the caches. */
 export function StorageSection() {
@@ -49,11 +60,11 @@ export function StorageSection() {
     return () => { active = false; };
   }, []);
 
-  const clear = async (kind: "audio" | "embeddings") => {
-    setBusy(kind);
+  const clear = async (kind: CacheKind, document?: string) => {
+    setBusy(document ? `${kind}:${document}` : kind);
     setError("");
     try {
-      setUsage(await clearCache(kind));
+      setUsage(await clearCache(kind, document));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -61,12 +72,13 @@ export function StorageSection() {
     }
   };
 
+  const rows = ROWS.filter((row) => !row.optional || (usage && row.usage(usage).files > 0));
   return (
     <div className="settings-section">
       <h3 className="settings-section-title">Storage</h3>
       <p className="settings-section-desc">Everything here stays on this device. Clearing a cache does not affect the session you have open.</p>
       <dl className="storage-list">
-        {ROWS.map((row) => (
+        {rows.map((row) => (
           <div className="storage-row" key={row.label}>
             <dt>
               <span className="storage-label">{row.label}</span>
@@ -86,6 +98,27 @@ export function StorageSection() {
                 </button>
               )}
             </dd>
+            {row.key === "embeddings" && usage && usage.embeddingDocuments.length > 1 && (
+              <ul className="storage-documents" aria-label="Assistant embeddings by document">
+                {usage.embeddingDocuments.map((doc) => {
+                  const id = doc.sha256 ?? "unassigned";
+                  const label = doc.sha256 ? doc.name ?? `Document ${shortSha(doc.sha256)}` : "Not linked to a document";
+                  return (
+                    <li key={id}>
+                      <span className="storage-document-name" title={doc.sha256 ?? undefined}>{label}</span>
+                      <span className="storage-size mono">{describe(doc)}</span>
+                      <button
+                        type="button"
+                        className="text-button"
+                        disabled={busy !== null}
+                        onClick={() => void clear("embeddings", id)}
+                        aria-label={`Clear embeddings for ${label}`}
+                      >{busy === `embeddings:${id}` ? "Clearing…" : "Clear"}</button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </div>
         ))}
       </dl>

@@ -34,6 +34,7 @@ from narration import NarrationError, build_narration_plan
 from parent_watch import start_parent_watch
 from tts_engine import KokoroEngine, PiperEngine, SynthesisStream, TtsError, kokoro_language, validate_voice_name
 from resource_policy import get_resource_profile
+from word_timing import unit_timings
 
 
 # 2: adds total_units/completed_units/complete to every manifest, and page_count.
@@ -261,6 +262,15 @@ def synthesize(text: str, voice: str, data_dir: Path, output: Path, piper: str) 
         raise SonaraError(f"Speech synthesis failed: {detail}")
     if not output.is_file() or output.stat().st_size == 0:
         raise SonaraError("Piper reported success but did not create a non-empty WAV file.")
+
+
+def _word_fields(chunk) -> dict:
+    """``words`` ([start, end, t0, t1] in source-block offsets and seconds)
+    and ``word_timing`` ("engine" or "estimate") for one chunk."""
+    words, kind = unit_timings(
+        chunk.source_text, chunk.spoken_text, chunk.source_start, chunk.duration_seconds, chunk.word_times,
+    )
+    return {"words": words, "word_timing": kind}
 
 
 def read_document(args: argparse.Namespace) -> Path:
@@ -500,6 +510,7 @@ def _synthesize_plan(
                         "pause_after_ms": plan.units[chunk.sequence].pause_after_ms,
                         "duration_seconds": chunk.duration_seconds,
                         "audio_file": audio_file,
+                        **_word_fields(chunk),
                     })
                     chunk_count += 1
                     _write_json_atomic(output.parent / "audio_chunks.json", manifest_for(False))

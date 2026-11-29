@@ -94,6 +94,9 @@ pub(crate) struct LlmSummarizeResult {
     pub ok: bool,
     pub summary: Option<String>,
     pub error: Option<String>,
+    /// Passages a summary of the open document cites.
+    #[serde(default)]
+    pub citations: Vec<Citation>,
 }
 
 /// Longest wait for one LLM worker reply. Embedded CPU inference on a large
@@ -166,6 +169,19 @@ pub(crate) fn invoke_llm_rpc(
     app: Option<&AppHandle>,
     state: &AppState,
     request: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    invoke_llm_rpc_with_events(app, state, request, &mut |_| {})
+}
+
+/// Like `invoke_llm_rpc`, also passing on the messages the worker sends
+/// before its reply: objects with an `"event"` key, such as streamed
+/// answer text (`{"event": "token", "text": ...}`). The timeout then
+/// applies to each wait for the next message.
+pub(crate) fn invoke_llm_rpc_with_events(
+    app: Option<&AppHandle>,
+    state: &AppState,
+    request: &serde_json::Value,
+    on_event: &mut dyn FnMut(&serde_json::Value),
 ) -> Result<serde_json::Value, String> {
     let runtime = resolve_runtime(app)?;
     let llm_script = runtime.llm_script.clone();
@@ -255,23 +271,29 @@ pub(crate) fn invoke_llm_rpc(
         ));
     }
 
-    let reply = worker.lines.recv_timeout(LLM_RPC_TIMEOUT);
-    let failure = match reply {
-        Ok(LlmLine::Line(line)) => match serde_json::from_slice(&line) {
-            Ok(result) => return Ok(result),
-            Err(error) => format!("Sonara's local LLM worker returned invalid JSON: {error}"),
-        },
-        Ok(LlmLine::TooLarge) => "LLM response exceeded the 16 MiB limit.".to_owned(),
-        Ok(LlmLine::ReadError(error)) => {
-            format!("Could not read response from Sonara's local LLM worker: {error}")
-        }
-        Err(RecvTimeoutError::Timeout) => format!(
-            "Sonara's local LLM worker did not answer within {} seconds and was stopped.",
-            LLM_RPC_TIMEOUT.as_secs()
-        ),
-        Err(RecvTimeoutError::Disconnected) => {
-            "Sonara's local LLM worker exited without a response.".to_owned()
-        }
+    let failure = loop {
+        let reply = worker.lines.recv_timeout(LLM_RPC_TIMEOUT);
+        break match reply {
+            Ok(LlmLine::Line(line)) => match serde_json::from_slice::<serde_json::Value>(&line) {
+                Ok(message) if message.get("event").is_some() => {
+                    on_event(&message);
+                    continue;
+                }
+                Ok(result) => return Ok(result),
+                Err(error) => format!("Sonara's local LLM worker returned invalid JSON: {error}"),
+            },
+            Ok(LlmLine::TooLarge) => "LLM response exceeded the 16 MiB limit.".to_owned(),
+            Ok(LlmLine::ReadError(error)) => {
+                format!("Could not read response from Sonara's local LLM worker: {error}")
+            }
+            Err(RecvTimeoutError::Timeout) => format!(
+                "Sonara's local LLM worker did not answer within {} seconds and was stopped.",
+                LLM_RPC_TIMEOUT.as_secs()
+            ),
+            Err(RecvTimeoutError::Disconnected) => {
+                "Sonara's local LLM worker exited without a response.".to_owned()
+            }
+        };
     };
     // Any failure leaves the stream out of step with requests, so the worker
     // is replaced rather than reused; a late reply can never answer the next call.
@@ -452,6 +474,42 @@ mod tests {
         let status = child.lock().unwrap().try_wait().unwrap();
         assert!(status.is_some(), "busy worker should have been killed");
         busy.join().unwrap();
+    }
+
+    #[test]
+    fn events_before_the_reply_are_passed_on() {
+        let state = AppState::default();
+        // A worker that streams two pieces of text, then replies.
+        let script = r#"read line
+printf '%s\n' '{"event":"token","text":"Hel"}' '{"event":"token","text":"lo."}' '{"ok":true,"answer":"Hello."}'
+sleep 60"#;
+        let mut child = Command::new("sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let pid = child.id();
+        *state.llm_worker.lock().unwrap() = Some(LlmWorker {
+            child: Arc::new(Mutex::new(child)),
+            pid,
+            stdin,
+            lines: spawn_llm_line_reader(stdout),
+        });
+        let mut texts = Vec::new();
+        let reply = invoke_llm_rpc_with_events(
+            None,
+            &state,
+            &serde_json::json!({"action": "chat", "stream": true}),
+            &mut |event| texts.push(event["text"].as_str().unwrap().to_owned()),
+        )
+        .unwrap();
+        assert_eq!(texts, ["Hel", "lo."]);
+        assert_eq!(reply["answer"], "Hello.");
+        let worker = state.llm_worker.lock().unwrap().take().unwrap();
+        worker.kill();
     }
 
     #[test]

@@ -16,6 +16,10 @@
 // a display):
 //   xvfb-run -a node e2e/desktop-smoke.mjs [path/to/sonara-desktop]
 // No npm dependencies: it speaks the W3C WebDriver protocol with fetch.
+//
+// With SONARA_E2E_LLAMA_GGUF set to a GGUF model, it also starts
+// `llama-server` from PATH and asks the assistant about the document,
+// checking the answer streams into the drawer before it is complete.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -30,6 +34,7 @@ const DRIVER = `http://127.0.0.1:${DRIVER_PORT}`;
 const IDENTIFIER = JSON.parse(readFileSync(join(ROOT, "src-tauri/tauri.conf.json"), "utf8")).identifier;
 const STEP_TIMEOUT_MS = 30_000;
 const SYNTHESIS_TIMEOUT_MS = 240_000;
+const LLAMA_PORT = 18432;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -122,6 +127,7 @@ async function main() {
     stdio: ["ignore", "inherit", "inherit"],
   });
   let session;
+  let llama;
   const step = (name) => console.log(`• ${name}`);
   try {
     await waitFor("tauri-driver", async () => (await fetch(`${DRIVER}/status`)).ok);
@@ -208,6 +214,28 @@ async function main() {
     await click("button[aria-label='Listen from paragraph 2']");
     await waitFor("the second passage to be highlighted", async () =>
       (await run(`return document.querySelector("mark.reader-spoken")?.textContent ?? ""`)).startsWith("The library reopened"));
+
+    step("highlighting the spoken word as the passage plays");
+    // Stock Piper voices report no word alignments, so the times are estimated.
+    const seen = [];
+    await waitFor("the spoken word to move on", async () => {
+      const word = await run(`return document.querySelector("mark.reader-spoken .reader-word")?.textContent ?? ""`);
+      if (word && word !== seen.at(-1)) seen.push(word);
+      return seen.length >= 3;
+    }).catch(async (error) => {
+      const state = await run(`const audio = document.querySelector("audio");
+        return { time: audio?.currentTime, paused: audio?.paused, mark: document.querySelector("mark.reader-spoken")?.outerHTML,
+          toggle: Boolean([...document.querySelectorAll("button")].find((b) => b.textContent === "Highlight words")) };`);
+      throw new Error(`${error.message}; seen ${JSON.stringify(seen)}; ${JSON.stringify(state)}`);
+    });
+    const passage = "The library reopened this file, and Piper read it aloud on this device.".split(" ");
+    if (!seen.every((word) => passage.includes(word))) {
+      throw new Error(`highlighted words outside the passage: ${JSON.stringify(seen)}`);
+    }
+    if (passage.indexOf(seen[0]) >= passage.indexOf(seen.at(-1))) {
+      throw new Error(`the highlight did not move forward: ${JSON.stringify(seen)}`);
+    }
+    console.log(`  words in order: ${seen.join(" → ")}`);
     await click("button[title='Home']");
 
     step("checking the library recorded the finished document");
@@ -228,12 +256,45 @@ async function main() {
     }
     console.log(`  ${storage[0].replace(/Synthesized.*?again\. /, "")}`);
 
+    const gguf = process.env.SONARA_E2E_LLAMA_GGUF;
+    if (gguf) {
+      step("streaming an assistant answer from llama-server");
+      await run(`document.querySelector(".modal-backdrop")?.click(); return true;`);
+      llama = spawn("llama-server", ["--host", "127.0.0.1", "--port", String(LLAMA_PORT), "-m", gguf, "-c", "4096"], { stdio: "ignore" });
+      await waitFor("llama-server", async () => (await fetch(`http://127.0.0.1:${LLAMA_PORT}/health`)).ok, 120_000);
+      await run(`localStorage.setItem("sonara-llm-config-v1", JSON.stringify({
+        provider: "llama_cpp", endpoint: "http://127.0.0.1:${LLAMA_PORT}/v1", model: "local", maxTokens: 300, temperature: 0.2,
+      })); return true;`);
+      await click("button[title='Assistant']");
+      const box = await waitFor("the question box", () =>
+        webdriver("POST", `/session/${session}/element`, { using: "css selector", value: "textarea" }));
+      await webdriver("POST", `/session/${session}/element/${Object.values(box)[0]}/value`, {
+        text: "What did Piper do with this file? Answer in two sentences.",
+      });
+      await click("button[title='Send message']");
+      let partial = "";
+      const answer = await waitFor("the finished answer", async () => {
+        const state = await run(`return {
+          streaming: document.querySelector("[data-testid='streaming-answer']")?.innerText ?? "",
+          answers: [...document.querySelectorAll(".assistant-bubble-bot .bubble-body")].map((body) => body.innerText),
+          busy: Boolean(document.querySelector("button[aria-label='Stop the answer']")),
+        }`);
+        if (state.streaming && state.streaming.length > partial.length) partial = state.streaming;
+        return !state.busy && !state.streaming && state.answers.at(-1);
+      }, 180_000);
+      if (!partial) throw new Error("the answer appeared only when complete");
+      if (/Unable to complete|Error/.test(answer)) throw new Error(answer);
+      console.log(`  streamed ${partial.length} characters before the answer was complete`);
+      console.log(`  answer: ${answer.replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+
     step("checking the version 2 data layout on disk");
     checkDataLayout(appData);
     console.log("Desktop smoke test passed.");
   } finally {
     if (session) await webdriver("DELETE", `/session/${session}`).catch(() => {});
     driver.kill();
+    llama?.kill();
     rmSync(dataHome, { recursive: true, force: true });
   }
 }

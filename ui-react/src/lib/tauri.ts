@@ -1,3 +1,4 @@
+import type { WordTiming } from "./readAlong";
 /**
  * Type-safe bindings for Sonara's Tauri backend commands and events.
  * These types mirror the Rust structs in src-tauri/src/lib.rs.
@@ -43,6 +44,10 @@ export interface FrontendChunk {
   source?: SourceSpan | null;
   /** The narration unit spoken; absent for sessions from Sonara 1.x. */
   unitId?: string | null;
+  /** Word timings for read-along; empty for sessions prepared before 2.1. */
+  words?: WordTiming[];
+  /** "engine" when the voice reported word times, else "estimate". */
+  wordTiming?: "engine" | "estimate" | null;
 }
 
 export interface ReaderBlock {
@@ -416,6 +421,7 @@ export interface LlmSummarizeResult {
   ok: boolean;
   summary?: string;
   error?: string;
+  citations?: Citation[];
 }
 
 
@@ -510,19 +516,33 @@ export interface DirUsage {
   files: number;
 }
 
+/** One document's embeddings; `sha256` is null for files that record no document. */
+export interface DocumentUsage extends DirUsage {
+  sha256: string | null;
+  name: string | null;
+}
+
 export interface StorageUsage {
   audioCache: DirUsage;
   embeddingCache: DirUsage;
   sessions: DirUsage;
+  embeddingDocuments: DocumentUsage[];
+  /** `~/.cache/sonara/embeddings`, from Sonara 1.x and the CLI. */
+  legacyEmbeddings: DirUsage;
 }
 
 export async function storageUsage(): Promise<StorageUsage> {
   return invoke<StorageUsage>("storage_usage");
 }
 
-/** Clear a cache; returns the usage after clearing. */
-export async function clearCache(kind: "audio" | "embeddings"): Promise<StorageUsage> {
-  return invoke<StorageUsage>("clear_cache", { kind });
+export type CacheKind = "audio" | "embeddings" | "legacy-embeddings";
+
+/**
+ * Clear a cache; returns the usage after clearing. For embeddings,
+ * `document` limits it to one document (its SHA-256, or "unassigned").
+ */
+export async function clearCache(kind: CacheKind, document?: string): Promise<StorageUsage> {
+  return invoke<StorageUsage>("clear_cache", { kind, document });
 }
 
 /** Where a saved key lives: the OS keychain, or memory for this run only. */
@@ -557,21 +577,43 @@ export async function llmChooseModel(): Promise<string | null> {
 }
 
 /** Ask about the open document; the backend gives the worker the document itself. */
+/**
+ * Ask about the open document. With `streamId`, the answer's text also
+ * arrives as `assistant-token` events while it is written (see
+ * `onAssistantToken`); the result still holds the whole answer.
+ */
 export async function llmChat(
   config: LlmConfig,
   question: string,
-  history?: ChatMessage[]
+  history?: ChatMessage[],
+  streamId?: string
 ): Promise<LlmChatResult> {
-  return invoke<LlmChatResult>("llm_chat", { config, question, history });
+  return invoke<LlmChatResult>("llm_chat", { config, question, history, streamId });
+}
+
+/** A piece of a streamed answer. */
+export interface AssistantToken {
+  streamId: string;
+  text: string;
+}
+
+/** Listen for streamed answer text. Without the Tauri event API, nothing arrives. */
+export async function onAssistantToken(handler: (token: AssistantToken) => void): Promise<() => void> {
+  const listen = getTauriListen();
+  if (!listen) return () => {};
+  return listen("assistant-token", (event: unknown) => {
+    handler((event as { payload: AssistantToken }).payload);
+  });
 }
 
 /** Summarize the open document, or `text` when given (such as a selected passage). */
 export async function llmSummarize(
   config: LlmConfig,
   mode?: "summary" | "takeaways" | "explain_passage",
-  text?: string
+  text?: string,
+  streamId?: string
 ): Promise<LlmSummarizeResult> {
-  return invoke<LlmSummarizeResult>("llm_summarize", { config, text, mode });
+  return invoke<LlmSummarizeResult>("llm_summarize", { config, text, mode, streamId });
 }
 
 /** The error of a request stopped with `llmCancel`; see LLM_CANCELLED in llm_rpc.rs. */

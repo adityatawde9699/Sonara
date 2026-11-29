@@ -23,6 +23,54 @@ pub(crate) struct ReaderChunk {
     /// position survives a re-synthesis that renumbers passages.
     #[serde(default)]
     pub(crate) unit_id: Option<String>,
+    /// Word timings for read-along: `[start, end, t0, t1]`, offsets in the
+    /// source block and seconds into this passage. Empty for sessions made
+    /// before 2.1.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) words: Vec<WordTiming>,
+    /// "engine" when the voice reported the word times, else "estimate".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) word_timing: Option<String>,
+}
+
+/// One word's span in its source block and its time in the passage.
+pub(crate) type WordTiming = (u64, u64, f64, f64);
+
+/// More words than any passage holds; the rest are dropped.
+const MAX_WORDS_PER_PASSAGE: usize = 4096;
+
+/// The valid word timings of a manifest passage: inside its source span,
+/// in order, and inside its audio. Invalid entries are dropped, so a bad
+/// timing never breaks playback.
+fn words_from_manifest(
+    value: &serde_json::Value,
+    source: Option<&SourceSpan>,
+    duration: f64,
+) -> Vec<WordTiming> {
+    let (Some(source), Some(items)) = (source, value.get("words").and_then(|w| w.as_array()))
+    else {
+        return Vec::new();
+    };
+    let mut words = Vec::new();
+    let mut previous = 0.0;
+    for item in items.iter().take(MAX_WORDS_PER_PASSAGE) {
+        let Some([start, end, t0, t1]) = item.as_array().map(Vec::as_slice) else {
+            continue;
+        };
+        let (Some(start), Some(end), Some(t0), Some(t1)) =
+            (start.as_u64(), end.as_u64(), t0.as_f64(), t1.as_f64())
+        else {
+            continue;
+        };
+        let inside = source.start <= start && start < end && end <= source.end;
+        let timed =
+            t0.is_finite() && t1.is_finite() && previous <= t0 && t0 <= t1 && t1 <= duration + 0.05;
+        if inside && timed {
+            words.push((start, end, t0, t1));
+            previous = t0;
+        }
+    }
+    words
 }
 
 /// Narration unit ids are short hash-like tokens; anything else is dropped.
@@ -117,6 +165,8 @@ pub(crate) struct FrontendChunk {
     pub(crate) pause_after_ms: u64,
     pub(crate) source: Option<SourceSpan>,
     pub(crate) unit_id: Option<String>,
+    pub(crate) words: Vec<WordTiming>,
+    pub(crate) word_timing: Option<String>,
 }
 
 impl FrontendSession {
@@ -147,6 +197,8 @@ impl FrontendChunk {
             pause_after_ms: chunk.pause_after_ms,
             source: chunk.source.clone(),
             unit_id: chunk.unit_id.clone(),
+            words: chunk.words.clone(),
+            word_timing: chunk.word_timing.clone(),
         }
     }
 }
@@ -342,6 +394,8 @@ fn manifest_chunks(
             .and_then(serde_json::Value::as_f64)
             .filter(|duration| duration.is_finite() && *duration > 0.0)
             .ok_or_else(|| format!("Audio passage {} has an invalid duration.", index + 1))?;
+        let source = SourceSpan::from_manifest(value);
+        let words = words_from_manifest(value, source.as_ref(), duration_seconds);
         chunks.push(ReaderChunk {
             audio_file: canonical_file.to_string_lossy().into_owned(),
             duration_seconds,
@@ -349,7 +403,13 @@ fn manifest_chunks(
                 .get("pause_after_ms")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0),
-            source: SourceSpan::from_manifest(value),
+            word_timing: (!words.is_empty())
+                .then(|| value.get("word_timing").and_then(serde_json::Value::as_str))
+                .flatten()
+                .filter(|kind| matches!(*kind, "engine" | "estimate"))
+                .map(str::to_owned),
+            words,
+            source,
             unit_id: value
                 .get("unit_id")
                 .and_then(serde_json::Value::as_str)
@@ -787,6 +847,31 @@ mod tests {
             .unwrap_err()
             .contains("newer version"));
         assert!(parse_progress(b"{nope").is_err());
+    }
+
+    #[test]
+    fn word_timings_are_kept_only_inside_their_passage() {
+        let source = SourceSpan {
+            block_id: "b".to_owned(),
+            start: 10,
+            end: 30,
+        };
+        let value = serde_json::json!({"words": [
+            [10, 15, 0.0, 0.4],
+            [16, 20, 0.5, 0.9],
+            [5, 9, 0.9, 1.0],      // before the passage
+            [21, 40, 1.0, 1.1],    // past its end
+            [21, 25, 0.2, 0.3],    // goes back in time
+            [21, 25, 1.0, 9.0],    // past the audio
+            [21, 25, "x", 1.0],
+            [26, 30, 1.2, 1.4]
+        ]});
+        assert_eq!(
+            words_from_manifest(&value, Some(&source), 1.5),
+            vec![(10, 15, 0.0, 0.4), (16, 20, 0.5, 0.9), (26, 30, 1.2, 1.4)]
+        );
+        assert!(words_from_manifest(&value, None, 1.5).is_empty());
+        assert!(words_from_manifest(&serde_json::json!({}), Some(&source), 1.5).is_empty());
     }
 
     fn write_run(root: &Path, complete: Option<bool>) {

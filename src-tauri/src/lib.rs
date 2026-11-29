@@ -25,8 +25,9 @@ mod voices;
 use audio_server::AudioServer;
 use library::{LibraryDocument, LIBRARY_FILE};
 use llm_rpc::{
-    cancel_llm_request, invoke_llm_rpc, llm_test_connection_inner, shutdown_llm_worker,
-    ChatMessageInput, LlmChatResult, LlmConfigInput, LlmSummarizeResult, LlmTestResult, LlmWorker,
+    cancel_llm_request, invoke_llm_rpc, invoke_llm_rpc_with_events, llm_test_connection_inner,
+    shutdown_llm_worker, ChatMessageInput, LlmChatResult, LlmConfigInput, LlmSummarizeResult,
+    LlmTestResult, LlmWorker,
 };
 use pickers::{choose_document_path, choose_gguf_path};
 use runtime::{
@@ -651,6 +652,7 @@ async fn llm_chat(
     config: LlmConfigInput,
     question: String,
     history: Option<Vec<ChatMessageInput>>,
+    stream_id: Option<String>,
 ) -> Result<LlmChatResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -659,14 +661,16 @@ async fn llm_chat(
         // their block ids and pages for citations, and the webview never
         // sends the document text. With nothing open, the question is asked
         // without a document.
+        let stream_id = valid_stream_id(stream_id)?;
         let req = serde_json::json!({
             "action": "chat",
             "config": config,
             "question": question,
             "document": assistant_document(&state)?,
             "history": history.unwrap_or_default(),
+            "stream": stream_id.is_some(),
         });
-        let val = invoke_llm_rpc(Some(&app), &state, &req)?;
+        let val = invoke_streaming(&app, &state, &req, stream_id.as_deref())?;
         let result: LlmChatResult = serde_json::from_value(val)
             .map_err(|e| format!("Failed to decode LLM chat response: {e}"))?;
         Ok(result)
@@ -681,6 +685,7 @@ async fn llm_summarize(
     config: LlmConfigInput,
     text: Option<String>,
     mode: Option<String>,
+    stream_id: Option<String>,
 ) -> Result<LlmSummarizeResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
@@ -694,20 +699,63 @@ async fn llm_summarize(
                     .ok_or_else(|| "No document is currently loaded or selected.".to_owned())?,
             ),
         };
+        let stream_id = valid_stream_id(stream_id)?;
         let req = serde_json::json!({
             "action": "summarize",
             "config": config,
             "text": text.unwrap_or_default(),
             "document": document,
             "mode": mode.unwrap_or_else(|| "summary".to_string()),
+            "stream": stream_id.is_some(),
         });
-        let val = invoke_llm_rpc(Some(&app), &state, &req)?;
+        let val = invoke_streaming(&app, &state, &req, stream_id.as_deref())?;
         let result: LlmSummarizeResult = serde_json::from_value(val)
             .map_err(|e| format!("Failed to decode LLM summarize response: {e}"))?;
         Ok(result)
     })
     .await
     .map_err(|e| format!("LLM summarize task failed: {e}"))?
+}
+
+/// Streamed answer text, sent as `assistant-token` events while a request
+/// with a `streamId` runs. The frontend matches `streamId` to its request.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AssistantToken<'a> {
+    stream_id: &'a str,
+    text: &'a str,
+}
+
+/// Stream ids are the frontend's own short tokens.
+fn valid_stream_id(stream_id: Option<String>) -> Result<Option<String>, String> {
+    match stream_id {
+        Some(id)
+            if id.is_empty()
+                || id.len() > 64
+                || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') =>
+        {
+            Err("Invalid stream id.".to_owned())
+        }
+        other => Ok(other),
+    }
+}
+
+/// Run an assistant request; with a stream id, pass its text on as it comes.
+fn invoke_streaming(
+    app: &AppHandle,
+    state: &AppState,
+    request: &serde_json::Value,
+    stream_id: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let Some(stream_id) = stream_id else {
+        return invoke_llm_rpc(Some(app), state, request);
+    };
+    invoke_llm_rpc_with_events(Some(app), state, request, &mut |event| {
+        let token = event.get("event").and_then(|kind| kind.as_str()) == Some("token");
+        if let (true, Some(text)) = (token, event.get("text").and_then(|text| text.as_str())) {
+            let _ = app.emit("assistant-token", AssistantToken { stream_id, text });
+        }
+    })
 }
 
 /// The config as the worker needs it: with the provider's saved API key
@@ -837,10 +885,16 @@ async fn storage_usage(app: AppHandle) -> Result<storage::StorageUsage, String> 
         .map_err(|e| format!("Measuring storage failed: {e}"))
 }
 
-/// Clear a cache: "audio" (synthesized passages) or "embeddings" (the
-/// assistant's retrieval vectors). Neither affects the open session.
+/// Clear a cache: "audio" (synthesized passages), "embeddings" (the
+/// assistant's retrieval vectors; all, one `document` by SHA-256, or
+/// "unassigned"), or "legacy-embeddings" (`~/.cache/sonara/embeddings`).
+/// None affects the open session.
 #[tauri::command]
-async fn clear_cache(app: AppHandle, kind: String) -> Result<storage::StorageUsage, String> {
+async fn clear_cache(
+    app: AppHandle,
+    kind: String,
+    document: Option<String>,
+) -> Result<storage::StorageUsage, String> {
     let app_data = app_data_dir(&app)?;
     if kind == "audio" {
         let state = app.state::<AppState>();
@@ -859,7 +913,19 @@ async fn clear_cache(app: AppHandle, kind: String) -> Result<storage::StorageUsa
     tauri::async_runtime::spawn_blocking(move || {
         match kind.as_str() {
             "audio" => storage::clear_audio_cache(&app_data)?,
-            "embeddings" => storage::clear_embedding_cache(&app_data)?,
+            "embeddings" => {
+                let scope = match document.as_deref() {
+                    None => storage::EmbeddingScope::All,
+                    Some("unassigned") => storage::EmbeddingScope::Unassigned,
+                    Some(sha) => storage::EmbeddingScope::Document(sha),
+                };
+                storage::clear_embedding_cache(&app_data, scope)?
+            }
+            "legacy-embeddings" => {
+                if let Some(dir) = storage::legacy_embedding_dir() {
+                    storage::clear_embeddings_in(&dir, storage::EmbeddingScope::All)?;
+                }
+            }
             _ => return Err("Unknown cache.".to_owned()),
         }
         Ok(storage::storage_usage(&app_data))
@@ -1230,6 +1296,15 @@ pub fn run() {
                     .map_err(|_| std::io::Error::other("session state unavailable"))? =
                     Some(session);
             }
+            // Servers a crashed run left behind, then record new ones here.
+            let pid_file = app_data.join(llm_server::PID_FILE);
+            let orphans = llm_server::stop_orphans(&pid_file);
+            if orphans > 0 {
+                eprintln!(
+                    "sonara: stopped {orphans} llama-server process(es) left by a previous run"
+                );
+            }
+            app.state::<AppState>().llama_servers.set_pid_file(pid_file);
             Ok(())
         })
         .on_window_event(|window, event| {

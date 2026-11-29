@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { type FrontendChunk, type PageLabel, getDocumentText, getReaderDocument } from "../lib/tauri";
 import { splitAtCodePoints } from "../lib/readAlong";
 import { AArrowDown, AArrowUp, Play, Search } from "lucide-react";
+import { SpokenPassage } from "./SpokenPassage";
 
 const BLOCKS_PER_PAGE = 28;
+const EMPTY_WORDS: [] = [];
 
 interface Props {
   sourceName: string;
@@ -16,6 +18,22 @@ interface Props {
   onPlayFromChunk?: (index: number) => void;
   /** A span to show, such as a passage the assistant cited. A new `key` shows it again. */
   jumpTarget?: JumpTarget | null;
+  /** Seconds into the active passage, for highlighting the spoken word. */
+  getPassageTime?: () => number;
+  isPlaying?: boolean;
+  /** The player's position; changes on seeks and time updates. */
+  position?: number;
+}
+
+const WORDS_KEY = "sonara.reader.highlightWords";
+const NO_TIME = () => 0;
+
+function savedWordSetting(): boolean {
+  try {
+    return window.localStorage.getItem(WORDS_KEY) !== "off";
+  } catch {
+    return true;
+  }
 }
 
 export interface JumpTarget {
@@ -31,7 +49,17 @@ interface Block {
   page: number | null;
 }
 
-export function ReaderPanel({ sourceName, sourceSha256, chunks = [], activeChunk = 0, onPlayFromChunk, jumpTarget = null }: Props) {
+export function ReaderPanel({
+  sourceName,
+  sourceSha256,
+  chunks = [],
+  activeChunk = 0,
+  onPlayFromChunk,
+  jumpTarget = null,
+  getPassageTime = NO_TIME,
+  isPlaying = false,
+  position = 0,
+}: Props) {
   const [blocks, setBlocks] = useState<Block[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -39,6 +67,7 @@ export function ReaderPanel({ sourceName, sourceSha256, chunks = [], activeChunk
   const [page, setPage] = useState(0);
   const [fontScale, setFontScale] = useState(1);
   const [followAlong, setFollowAlong] = useState(true);
+  const [highlightWords, setHighlightWords] = useState(savedWordSetting);
   const activeRef = useRef<HTMLParagraphElement | null>(null);
   const citedRef = useRef<HTMLParagraphElement | null>(null);
   const [pageLabel, setPageLabel] = useState<PageLabel>("section");
@@ -101,6 +130,8 @@ export function ReaderPanel({ sourceName, sourceSha256, chunks = [], activeChunk
   }, [blockIndexById, chunks]);
 
   const activeSource = chunks[activeChunk]?.source ?? null;
+  const activeWords = chunks[activeChunk]?.words;
+  const hasWords = chunks.some((chunk) => (chunk.words?.length ?? 0) > 0);
   const activeBlock = activeSource ? blockIndexById.get(activeSource.blockId) ?? -1 : -1;
   const synced = firstChunkByBlock.size > 0;
 
@@ -183,6 +214,25 @@ export function ReaderPanel({ sourceName, sourceSha256, chunks = [], activeChunk
               Follow along
             </button>
           )}
+          {synced && hasWords && (
+            <button
+              type="button"
+              className={`button button-secondary reader-follow ${highlightWords ? "is-on" : ""}`}
+              aria-pressed={highlightWords}
+              title={chunks[activeChunk]?.wordTiming === "estimate" ? "Word timing is estimated for this voice." : undefined}
+              onClick={() => {
+                const next = !highlightWords;
+                setHighlightWords(next);
+                try {
+                  window.localStorage.setItem(WORDS_KEY, next ? "on" : "off");
+                } catch {
+                  // Not saved; the choice lasts until the reader closes.
+                }
+              }}
+            >
+              Highlight words
+            </button>
+          )}
           <label className="reader-search" aria-label="Search in document">
             <Search size={16} aria-hidden="true" />
             <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Find in document" />
@@ -236,8 +286,17 @@ export function ReaderPanel({ sourceName, sourceSha256, chunks = [], activeChunk
                 const [before, quoted, after] = splitAtCodePoints(block.text, shownJump.start, shownJump.end);
                 content = <>{before}<mark className="reader-cited">{quoted}</mark>{after}</>;
               } else if (speaking) {
-                const [before, spoken, after] = splitAtCodePoints(block.text, activeSource.start, activeSource.end);
-                content = <>{before}<mark className="reader-spoken" aria-current="true">{spoken}</mark>{after}</>;
+                content = (
+                  <SpokenPassage
+                    text={block.text}
+                    start={activeSource.start}
+                    end={activeSource.end}
+                    words={highlightWords && activeWords ? activeWords : EMPTY_WORDS}
+                    getTime={getPassageTime}
+                    playing={isPlaying}
+                    position={position}
+                  />
+                );
               }
               // Source page markers, for documents with real pages (PDF).
               const previousPage = blockIndex > 0 ? blocks[blockIndex - 1].page : null;

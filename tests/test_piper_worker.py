@@ -18,6 +18,53 @@ def sentence(speech_ms: int, lead_ms: int = 0, trail_ms: int = 0) -> bytes:
     return (samples * 32767).astype("<i2").tobytes()
 
 
+class PiperAlignmentTests(unittest.TestCase):
+    def test_word_samples_account_for_trimming_and_pauses(self):
+        lead = RATE * 100 // 1000
+        speech = RATE * 300 // 1000
+        half = speech // 2
+        align = lambda: [SimpleNamespace(phoneme="^", num_samples=lead), SimpleNamespace(phoneme="a", num_samples=half),
+                         SimpleNamespace(phoneme=" ", num_samples=0), SimpleNamespace(phoneme="b", num_samples=speech - half),
+                         SimpleNamespace(phoneme="$", num_samples=0)]
+
+        class AlignedVoice:
+            config = SimpleNamespace(sample_rate=RATE)
+
+            def synthesize(self, text, *, syn_config, include_alignments=False):
+                assert include_alignments
+                for _ in range(2):
+                    yield SimpleNamespace(audio_int16_bytes=sentence(300, 100, 0), phoneme_alignments=align())
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "speech.wav"
+            with wave.open(str(path), "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(RATE)
+                words = _write_sentences_with_pauses(AlignedVoice(), "a b. a b.", wav_file, object(), 200, alignments=True)
+                frames = wav_file.tell()
+        self.assertEqual(len(words), 4)
+        # The 100 ms lead is trimmed to the 15 ms pad.
+        self.assertAlmostEqual(words[0][0] / RATE, 0.015, delta=0.011)
+        self.assertEqual(words[1][0] - words[0][0], half)
+        # The second sentence starts after the first and the 200 ms pause.
+        self.assertGreater(words[2][0], words[1][1] + RATE * 200 // 1000)
+        self.assertLessEqual(words[3][1], frames)
+
+    def test_voices_without_alignments_report_none(self):
+        class PlainVoice:
+            config = SimpleNamespace(sample_rate=RATE)
+
+            def synthesize(self, text, *, syn_config, include_alignments=False):
+                yield SimpleNamespace(audio_int16_bytes=sentence(300), phoneme_alignments=None)
+
+        with tempfile.TemporaryDirectory() as directory, wave.open(str(Path(directory) / "s.wav"), "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(RATE)
+            self.assertIsNone(_write_sentences_with_pauses(PlainVoice(), "a", wav_file, object(), alignments=True))
+
+
 class PiperSentencePauseTests(unittest.TestCase):
     def _voice(self, chunks):
         class FakeVoice:

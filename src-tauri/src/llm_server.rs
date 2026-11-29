@@ -7,6 +7,12 @@
 //! most `MAX_RESTARTS` times a minute), and stops both on request and when
 //! the app exits.
 //!
+//! If Sonara dies without stopping them, Linux kills the servers with it
+//! (a parent-death signal, set from one long-lived spawning thread because
+//! the kernel ties it to the thread that started the process). On every
+//! platform their PIDs are recorded in `llama-server.pids`, and the next
+//! launch stops any that are still running the same program.
+//!
 //! The program to run is never named by the webview: it is found on PATH or
 //! picked with the native file picker, and remembered in
 //! `<app data>/llama-server.json`.
@@ -23,6 +29,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const SETTINGS_FILE: &str = "llama-server.json";
+pub(crate) const PID_FILE: &str = "llama-server.pids";
 const LOG_LINES: usize = 40;
 const LOG_LINE_CHARS: usize = 400;
 pub(crate) const MAX_RESTARTS: usize = 2;
@@ -83,6 +90,7 @@ struct Instance {
     child: Child,
     port: u16,
     log: Log,
+    executable: PathBuf,
 }
 
 impl Instance {
@@ -112,6 +120,34 @@ struct Inner {
     embed: Option<Instance>,
     restarts: VecDeque<Instant>,
     log_tail: Vec<String>,
+    /// Where the running servers' PIDs are recorded, for crash cleanup.
+    pid_file: Option<PathBuf>,
+}
+
+impl Inner {
+    /// Record the PIDs of the servers now running (none removes the file).
+    fn record_pids(&self) {
+        let Some(path) = &self.pid_file else { return };
+        let running: Vec<RecordedServer> = [self.chat.as_ref(), self.embed.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(|instance| RecordedServer {
+                pid: instance.child.id(),
+                executable: instance.executable.clone(),
+            })
+            .collect();
+        if running.is_empty() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            let _ = crate::session::atomic_write_json(path, &running);
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct RecordedServer {
+    pid: u32,
+    executable: PathBuf,
 }
 
 pub(crate) struct LlamaServers {
@@ -141,9 +177,15 @@ impl LlamaServers {
                 embed: None,
                 restarts: VecDeque::new(),
                 log_tail: Vec::new(),
+                pid_file: None,
             })),
             timing,
         }
+    }
+
+    /// Record running servers in `<app data>/llama-server.pids`.
+    pub(crate) fn set_pid_file(&self, path: PathBuf) {
+        lock(&self.inner).pid_file = Some(path);
     }
 
     pub(crate) fn status(&self) -> ServerStatus {
@@ -213,6 +255,7 @@ impl LlamaServers {
         inner.embed = None;
         inner.state = ServerState::Stopped;
         inner.error = None;
+        inner.record_pids();
     }
 }
 
@@ -238,11 +281,13 @@ fn launch(shared: &Mutex<Inner>, generation: u64) -> Result<(), String> {
             inner.chat = Some(chat);
             inner.embed = embed;
             inner.state = ServerState::Starting;
+            inner.record_pids();
             Ok(())
         }
         Err(error) => {
             inner.state = ServerState::Failed;
             inner.error = Some(error.clone());
+            inner.record_pids();
             Err(error)
         }
     }
@@ -300,9 +345,8 @@ fn spawn_instance(
     if let Some(threads) = request.threads {
         command.arg("-t").arg(threads.to_string());
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("Could not start llama-server: {error}"))?;
+    let mut child =
+        spawn_tied(command).map_err(|error| format!("Could not start llama-server: {error}"))?;
     if let Err(error) = process_tree::adopt(&child) {
         process_tree::kill_and_reap(&mut child);
         return Err(error);
@@ -314,8 +358,142 @@ fn spawn_instance(
     if let Some(stderr) = child.stderr.take() {
         collect_log(stderr, Arc::clone(&log));
     }
-    Ok(Instance { child, port, log })
+    Ok(Instance {
+        child,
+        port,
+        log,
+        executable: request.executable.clone(),
+    })
 }
+
+/// Spawn `command` so that, on Linux, it is killed if Sonara dies.
+///
+/// `PR_SET_PDEATHSIG` fires when the *thread* that forked the child exits,
+/// not the process, so every server is spawned from one thread that lives
+/// as long as Sonara.
+#[cfg(target_os = "linux")]
+fn spawn_tied(command: std::process::Command) -> std::io::Result<Child> {
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    use std::sync::OnceLock;
+
+    type Job = (std::process::Command, mpsc::Sender<std::io::Result<Child>>);
+    static SPAWNER: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+    let spawner = SPAWNER.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<Job>();
+        let _ = thread::Builder::new()
+            .name("sonara-llama-spawner".to_owned())
+            .spawn(move || {
+                for (mut command, reply) in receiver {
+                    let parent = std::process::id();
+                    // SAFETY: only async-signal-safe calls run between fork and exec.
+                    unsafe {
+                        command.pre_exec(move || {
+                            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                                return Err(std::io::Error::last_os_error());
+                            }
+                            // Sonara already died between fork and prctl.
+                            if libc::getppid() as u32 != parent {
+                                libc::_exit(1);
+                            }
+                            Ok(())
+                        });
+                    }
+                    let _ = reply.send(command.spawn());
+                }
+            });
+        Mutex::new(sender)
+    });
+    let (reply, result) = mpsc::channel();
+    spawner
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .send((command, reply))
+        .map_err(|_| std::io::Error::other("the llama-server spawner stopped"))?;
+    result
+        .recv()
+        .map_err(|_| std::io::Error::other("the llama-server spawner stopped"))?
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_tied(mut command: std::process::Command) -> std::io::Result<Child> {
+    command.spawn()
+}
+
+/// Stop servers a previous run left behind (it crashed before stopping
+/// them), then forget them. A PID is only signalled while it still runs the
+/// recorded program, so a reused PID is never touched.
+pub(crate) fn stop_orphans(pid_file: &Path) -> usize {
+    let Ok(bytes) = std::fs::read(pid_file) else {
+        return 0;
+    };
+    let _ = std::fs::remove_file(pid_file);
+    let recorded: Vec<RecordedServer> = serde_json::from_slice(&bytes).unwrap_or_default();
+    let mut stopped = 0;
+    for server in recorded {
+        if runs_program(server.pid, &server.executable) {
+            terminate_pid(server.pid);
+            stopped += 1;
+        }
+    }
+    stopped
+}
+
+#[cfg(target_os = "linux")]
+fn runs_program(pid: u32, executable: &Path) -> bool {
+    let Ok(running) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    let expected = executable
+        .canonicalize()
+        .unwrap_or_else(|_| executable.to_path_buf());
+    running == expected
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn runs_program(pid: u32, executable: &Path) -> bool {
+    let Some(name) = executable.file_name() else {
+        return false;
+    };
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .is_some_and(|command| Path::new(command.trim()).file_name() == Some(name))
+}
+
+#[cfg(not(unix))]
+fn runs_program(_pid: u32, _executable: &Path) -> bool {
+    // Windows job objects already stop the servers with Sonara.
+    false
+}
+
+#[cfg(unix)]
+fn terminate_pid(pid: u32) {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return;
+    };
+    // SAFETY: plain signal delivery to a process we verified above.
+    unsafe {
+        libc::kill(pid, libc::SIGTERM);
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        // Signal 0 checks the process still exists.
+        if unsafe { libc::kill(pid, 0) } != 0 {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn terminate_pid(_pid: u32) {}
 
 fn collect_log(stream: impl Read + Send + 'static, log: Log) {
     let _ = thread::Builder::new()
@@ -478,6 +656,7 @@ fn fail(shared: &Mutex<Inner>, generation: u64, error: String) {
     inner.embed = None;
     inner.state = ServerState::Failed;
     inner.error = Some(error);
+    inner.record_pids();
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -676,6 +855,117 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         assert!(reply.contains("\"choices\""), "{reply}");
         servers.stop();
         assert!(!healthy(port));
+    }
+
+    #[test]
+    fn pids_are_recorded_and_orphans_of_a_crashed_run_are_stopped() {
+        let dir = std::env::temp_dir().join(format!("sonara-llama-{}", make_job_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join(PID_FILE);
+        let servers = LlamaServers::with_timing(fast());
+        servers.set_pid_file(pid_file.clone());
+        let program = fake_server(&dir, false);
+        servers.start(request(&dir, program, true)).unwrap();
+        wait_for(&servers, ServerState::Ready);
+        let recorded: Vec<RecordedServer> =
+            serde_json::from_slice(&std::fs::read(&pid_file).unwrap()).unwrap();
+        assert_eq!(recorded.len(), 2);
+
+        // A crash: the servers keep running and the record stays.
+        let leaked: Vec<Instance> = {
+            let mut inner = lock(&servers.inner);
+            inner.generation += 1;
+            [inner.chat.take(), inner.embed.take()]
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let pids: Vec<u32> = leaked.iter().map(|instance| instance.child.id()).collect();
+        std::mem::forget(leaked);
+        // The fake server is a Python script, so the running program is the
+        // interpreter; record it as such, as a real llama-server would be.
+        let interpreter = std::fs::read_link(format!("/proc/{}/exe", pids[0]))
+            .unwrap_or_else(|_| PathBuf::from("/usr/bin/python3"));
+        let records: Vec<RecordedServer> = pids
+            .iter()
+            .map(|pid| RecordedServer {
+                pid: *pid,
+                executable: interpreter.clone(),
+            })
+            .chain(std::iter::once(RecordedServer {
+                pid: std::process::id(),
+                executable: dir.join("other"),
+            }))
+            .collect();
+        crate::session::atomic_write_json(&pid_file, &records).unwrap();
+
+        assert_eq!(
+            stop_orphans(&pid_file),
+            2,
+            "only the recorded program is stopped"
+        );
+        assert!(!pid_file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The stand-in Sonara for the crash test: starts a server and waits to
+    /// be killed. Does nothing unless the crash test runs it.
+    #[test]
+    fn crash_child() {
+        let Some(dir) = std::env::var_os("SONARA_CRASH_CHILD").map(PathBuf::from) else {
+            return;
+        };
+        let servers = LlamaServers::with_timing(fast());
+        servers
+            .start(request(&dir, fake_server(&dir, false), false))
+            .unwrap();
+        let ready = wait_for(&servers, ServerState::Ready);
+        let pid = lock(&servers.inner).chat.as_ref().unwrap().child.id();
+        println!("SERVER_PID={pid} STATE={:?}", ready.state);
+        thread::sleep(Duration::from_secs(60));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn on_linux_a_server_dies_with_a_crashed_sonara() {
+        let dir = std::env::temp_dir().join(format!("sonara-llama-{}", make_job_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "llm_server::tests::crash_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("SONARA_CRASH_CHILD", &dir)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let pid: i32 = lines
+            .by_ref()
+            .map_while(Result::ok)
+            .find_map(|line| {
+                line.split("SERVER_PID=")
+                    .nth(1)
+                    .map(|rest| rest.split_whitespace().next().unwrap().parse().unwrap())
+            })
+            .expect("the stand-in Sonara started a server");
+        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "the server runs");
+
+        child.kill().unwrap(); // SIGKILL: no cleanup code runs.
+        child.wait().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // The server is reparented and reaped by init once killed.
+        while unsafe { libc::kill(pid, 0) } == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_ne!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "the server outlived Sonara"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

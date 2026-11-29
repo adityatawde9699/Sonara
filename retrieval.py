@@ -250,13 +250,20 @@ class VectorIndex:
         cache_key: str = "",
         document_prefix: str = "",
         max_cache_bytes: int = 256 * 1024 * 1024,
+        document_sha: str | None = None,
     ) -> VectorIndex:
-        """Embed passages, reusing a cached index for the same passages and model."""
+        """Embed passages, reusing a cached index for the same passages and model.
+
+        With ``document_sha`` (the source document's SHA-256), the cache file
+        is named ``<document_sha>-<digest>.json``, so the desktop app can
+        list and clear one document's embeddings by name alone.
+        """
         passages = list(passages)
         cache = None
         if cache_dir is not None:
             digest = hashlib.sha256((cache_key + "\0" + "\0".join(passages)).encode("utf-8")).hexdigest()
-            cache = cache_dir / f"{digest}.json"
+            name = f"{document_sha}-{digest}" if document_sha and _is_hex64(document_sha) else digest
+            cache = cache_dir / f"{name}.json"
             try:
                 saved = json.loads(cache.read_text(encoding="utf-8"))
                 if saved.get("chunks") == passages and len(saved.get("vectors", [])) == len(passages):
@@ -289,13 +296,23 @@ def _write_cache(path: Path, payload: dict[str, object]) -> None:
         temp.unlink(missing_ok=True)
 
 
+def _is_hex64(value: str) -> bool:
+    return len(value) == 64 and all(char in "0123456789abcdef" for char in value)
+
+
+def is_cache_file_name(stem: str) -> bool:
+    """``<digest>`` or ``<document sha>-<digest>``, both 64 lowercase hex digits."""
+    parts = stem.split("-")
+    return len(parts) in (1, 2) and all(_is_hex64(part) for part in parts)
+
+
 def prune_cache(root: Path, max_bytes: int, *, protected: Path | None = None) -> int:
     """Delete the oldest content-addressed index files until under ``max_bytes``."""
     if not root.is_dir():
         return 0
     entries: list[tuple[float, Path, int]] = []
     for path in root.glob("*.json"):
-        if len(path.stem) != 64 or any(char not in "0123456789abcdef" for char in path.stem):
+        if not is_cache_file_name(path.stem):
             continue
         try:
             stat = path.stat()

@@ -1065,6 +1065,14 @@ kbd { font-family: var(--font-mono); }
   transition: background-color var(--enter) var(--ease);
 }
 
+/* The word being spoken, inside the spoken passage. */
+.reader-word {
+  border-radius: 2px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
 .reader-play-from {
   position: absolute;
   top: 0.45em;
@@ -1983,3 +1991,17 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
 .llama-server-panel { display: grid; gap: 12px; padding: 12px; border: 1px solid var(--hair-strong); border-radius: 8px; grid-column: 1 / -1; }
 .llama-server-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); font-size: 0.8125rem; }
 .llama-server-log pre { max-height: 180px; overflow: auto; font-size: 0.75rem; white-space: pre-wrap; color: var(--text-2); }
+.storage-documents { flex: 1 1 100%; list-style: none; margin: 4px 0 0; padding: 0 0 0 12px; display: grid; gap: 4px; border-left: 1px solid var(--hair-strong); }
+.storage-documents li { display: flex; align-items: center; gap: 12px; }
+.storage-document-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.875rem; }
+
+/* A streamed answer, still being written. */
+.bubble-body.is-streaming > :last-child::after {
+  content: "▍";
+  margin-left: 2px;
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bubble-body.is-streaming > :last-child::after { animation: caret-blink 1s steps(2, start) infinite; }
+}
+@keyframes caret-blink { to { visibility: hidden; } }

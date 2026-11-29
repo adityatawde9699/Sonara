@@ -11,6 +11,7 @@ import {
   llmCancel,
   llmChat,
   llmSummarize,
+  onAssistantToken,
 } from "../lib/tauri";
 import { Check, Copy, SendHorizontal, Settings, Square, X } from "lucide-react";
 
@@ -32,6 +33,15 @@ interface MessageItem {
   /** Passages the answer cites, keyed by one-based passage number. */
   citations?: Map<number, Citation>;
 }
+
+/** The answer being written, as its text streams in. */
+interface Draft {
+  streamId: string;
+  content: string;
+}
+
+let streamCount = 0;
+const newStreamId = () => `s-${Date.now().toString(36)}-${(streamCount += 1)}`;
 
 const PASSAGE_LABEL = /(\[Passages?\s+\d+(?:\s*(?:,|and|&|-|–)\s*\d+)*\])/i;
 
@@ -59,6 +69,9 @@ export const AssistantDrawer: FC<Props> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [isStopping, setIsStopping] = useState(false);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  // The streamed text so far, readable once the request returns.
+  const draftRef = useRef("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const dialogRef = useModalDialog<HTMLElement>(isOpen, onClose);
@@ -71,7 +84,7 @@ export const AssistantDrawer: FC<Props> = ({
     if (isOpen) {
       messagesEndRef.current?.scrollIntoView?.({ behavior: "smooth" });
     }
-  }, [messages, isLoading, isOpen]);
+  }, [messages, isLoading, isOpen, draft]);
 
   // Focus input when opened
   useEffect(() => {
@@ -90,6 +103,42 @@ export const AssistantDrawer: FC<Props> = ({
     content: "Stopped.",
     timestamp: Date.now(),
   });
+
+  /**
+   * Run a request whose answer streams in: the text grows in a draft
+   * bubble until the request returns. Returns the result and the text
+   * streamed, which is kept when the request is stopped; a failure carries
+   * that text as `partial`.
+   */
+  const streamed = async <T,>(run: (streamId: string) => Promise<T>): Promise<{ result: T; partial: string }> => {
+    const streamId = newStreamId();
+    draftRef.current = "";
+    setDraft({ streamId, content: "" });
+    let unlisten: () => void = () => {};
+    try {
+      unlisten = await onAssistantToken((token) => {
+        if (token.streamId !== streamId) return;
+        draftRef.current += token.text;
+        setDraft((current) => current && current.streamId === streamId
+          ? { streamId, content: current.content + token.text }
+          : current);
+      });
+      return { result: await run(streamId), partial: draftRef.current };
+    } catch (error) {
+      throw Object.assign(error instanceof Error ? error : new Error(String(error)), { partial: draftRef.current });
+    } finally {
+      unlisten();
+      setDraft(null);
+    }
+  };
+
+  /** What a stopped request leaves: the text written so far, then a note. */
+  const stoppedWith = (partial: string, citations?: Map<number, Citation>): MessageItem[] => {
+    const text = stripThinking(partial);
+    return text
+      ? [{ id: `msg-${Date.now()}-p`, role: "assistant", content: text, timestamp: Date.now(), citations }, stoppedNote()]
+      : [stoppedNote()];
+  };
 
   const handleStop = async () => {
     setIsStopping(true);
@@ -123,7 +172,7 @@ export const AssistantDrawer: FC<Props> = ({
       .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }));
 
     try {
-      const res = await llmChat(llmConfig, question, history);
+      const { result: res, partial } = await streamed((streamId) => llmChat(llmConfig, question, history, streamId));
       if (res.ok && res.answer) {
         const assistantMsg: MessageItem = {
           id: `msg-${Date.now()}-a`,
@@ -134,7 +183,7 @@ export const AssistantDrawer: FC<Props> = ({
         };
         setMessages((prev) => [...prev, assistantMsg]);
       } else if (res.error === LLM_CANCELLED) {
-        setMessages((prev) => [...prev, stoppedNote()]);
+        setMessages((prev) => [...prev, ...stoppedWith(partial)]);
       } else {
         const errMsg = res.error || "No response received from LLM.";
         setMessages((prev) => [
@@ -149,14 +198,15 @@ export const AssistantDrawer: FC<Props> = ({
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      const partial = (err as { partial?: string } | null)?.partial ?? "";
       setMessages((prev) => [
         ...prev,
-        msg === LLM_CANCELLED ? stoppedNote() : {
+        ...(msg === LLM_CANCELLED ? stoppedWith(partial) : [{
           id: `msg-${Date.now()}-err`,
-          role: "assistant",
+          role: "assistant" as const,
           content: `**Error communicating with LLM engine**\n\n${msg}`,
           timestamp: Date.now(),
-        },
+        }]),
       ]);
     } finally {
       setIsLoading(false);
@@ -189,17 +239,18 @@ export const AssistantDrawer: FC<Props> = ({
     setStatusMessage(`Generating ${actionLabel.toLowerCase()}…`);
 
     try {
-      const res = await llmSummarize(llmConfig, mode);
+      const { result: res, partial } = await streamed((streamId) => llmSummarize(llmConfig, mode, undefined, streamId));
       if (res.ok && res.summary) {
         const assistantMsg: MessageItem = {
           id: `msg-${Date.now()}-a`,
           role: "assistant",
           content: res.summary,
           timestamp: Date.now(),
+          citations: new Map((res.citations ?? []).map((citation) => [citation.passageIndex + 1, citation])),
         };
         setMessages((prev) => [...prev, assistantMsg]);
       } else if (res.error === LLM_CANCELLED) {
-        setMessages((prev) => [...prev, stoppedNote()]);
+        setMessages((prev) => [...prev, ...stoppedWith(partial)]);
       } else {
         setMessages((prev) => [
           ...prev,
@@ -213,14 +264,15 @@ export const AssistantDrawer: FC<Props> = ({
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      const partial = (err as { partial?: string } | null)?.partial ?? "";
       setMessages((prev) => [
         ...prev,
-        msg === LLM_CANCELLED ? stoppedNote() : {
+        ...(msg === LLM_CANCELLED ? stoppedWith(partial) : [{
           id: `msg-${Date.now()}-err`,
-          role: "assistant",
+          role: "assistant" as const,
           content: `**Error**\n\n${msg}`,
           timestamp: Date.now(),
-        },
+        }]),
       ]);
     } finally {
       setIsLoading(false);
@@ -481,12 +533,21 @@ export const AssistantDrawer: FC<Props> = ({
                 <div className="bubble-header">
                   <span className="bubble-author">Sonara Assistant</span>
                 </div>
-                <div className="assistant-typing-indicator" aria-label="Thinking">
-                  <span className="typing-dot" />
-                  <span className="typing-dot" />
-                  <span className="typing-dot" />
-                  {statusMessage && <span className="typing-status-text">{statusMessage}</span>}
-                </div>
+                {draft?.content ? (
+                  // Read when complete: a live region announcing every
+                  // piece would talk over itself.
+                  <div className="bubble-body is-streaming" aria-busy="true" data-testid="streaming-answer">
+                    {renderFormattedContent(draft.content)}
+                    {statusMessage && <span className="typing-status-text">{statusMessage}</span>}
+                  </div>
+                ) : (
+                  <div className="assistant-typing-indicator" aria-label="Thinking">
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                    <span className="typing-dot" />
+                    {statusMessage && <span className="typing-status-text">{statusMessage}</span>}
+                  </div>
+                )}
               </div>
             </div>
           )}
