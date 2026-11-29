@@ -85,6 +85,8 @@ jobs:
         run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D warnings
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked
+      - name: Check Rust crate licences
+        run: python packaging/rust_licenses.py --check
 
   e2e:
     name: Desktop end-to-end smoke test
