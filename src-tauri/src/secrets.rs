@@ -242,6 +242,31 @@ mod tests {
         assert_eq!(keys.get("gemini"), None);
     }
 
+    /// Saves, reads back after a "restart", and removes a key in this
+    /// machine's real credential store. It writes to the user's keychain, so
+    /// it runs only when asked: `cargo test -- --ignored os_keychain`.
+    #[test]
+    #[ignore = "writes to the real system keychain"]
+    fn os_keychain_round_trip() {
+        const PROVIDER: &str = "sonara_selftest";
+        let secret = format!("selftest-{}", std::process::id());
+        let keys = ApiKeys::default();
+        keys.clear(PROVIDER).unwrap();
+        assert_eq!(
+            keys.save(PROVIDER, &secret).unwrap(),
+            KeyStorage::Keychain,
+            "no credential store on this machine"
+        );
+
+        let restarted = ApiKeys::default();
+        assert_eq!(restarted.status(PROVIDER), Some(KeyStorage::Keychain));
+        assert_eq!(restarted.get(PROVIDER).as_deref(), Some(secret.as_str()));
+
+        restarted.clear(PROVIDER).unwrap();
+        assert_eq!(OsKeyring.get(PROVIDER).unwrap(), None);
+        assert_eq!(ApiKeys::default().get(PROVIDER), None);
+    }
+
     #[test]
     fn bad_input_is_refused() {
         let keys = ApiKeys::with_backend(Box::new(FakeStore::default()));

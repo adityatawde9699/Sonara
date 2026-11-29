@@ -39,6 +39,10 @@ The CI job `e2e` runs it under Xvfb after downloading the Ryan voice and checkin
 
 `tests/test_parent_watch.py` starts a real "app" process that starts a worker with a sleeping child, then kills the app with `os._exit`. Both worker processes must exit within 10 s. With the watch disabled, the same test fails. The Windows Job Object path (`src-tauri/src/process_tree.rs`) is compiled and linted for Windows but has not run there.
 
+### System keychain
+
+The unit tests use a fake credential store. `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored os_keychain` runs one test against the machine's real store (Secret Service on Linux, Keychain on macOS, Credential Manager on Windows): it saves a key for a `sonara_selftest` provider, reads it back as a new run would, and removes it. It is ignored by default because it writes to the user's keychain. Passed on Linux with the Secret Service, 2026-11-29.
+
 ## Implementation checks (2026-10-27)
 
 - `.venv/bin/python -m unittest discover -s tests -v` — 77 passed, 6 opt-in integration tests skipped.
