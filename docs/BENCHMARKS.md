@@ -1,5 +1,78 @@
 # Sonara — Performance and Multi-Voice Benchmark Report
 
+## Resource profile for 2.1 (2026-11-29)
+
+Measured with `packaging/measure_resources.py`, which runs a command and samples its whole process tree: peak resident memory per process role, CPU time, and, from the run's `audio_chunks.json`, when each passage became ready. From those times it replays an uninterrupted listen that starts with the first passage and counts the times the listener would wait for audio (buffering pauses).
+
+**Host:** Intel Core i7-13620H (6 performance + 4 efficiency cores, 16 threads), 22 GiB RAM, Linux 7.0, ONNX Runtime 1.31.0 on the CPU, Piper 1.8.0 (`en_US-ryan-medium`), kokoro-onnx 0.6.1 (`kokoro-v1.0.onnx`, voice `af_sarah`). Sonara code at `v2.1`. Not measured: Apple Silicon, and a real older machine.
+
+**Document:** generated plain text, 9,037 words in 176 paragraphs, about 53 minutes of Piper speech and 59 minutes of Kokoro speech. No two passages are alike, so the audio cache never helps; every run starts with an empty cache. Text, not PDF: extraction takes well under a second either way.
+
+**"Low-end"** means the run was confined with `systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0`: two CPUs' worth of time and 4 GiB of memory with no swap. The cores are still this machine's, so an older CPU with slower cores would be slower again (see "CPU time" below). `taskset` cannot stand in: ONNX Runtime pins its threads to cores of its own choosing and escapes it.
+
+### Speech synthesis
+
+| Run | Audio | Synthesis time | Faster than listening | First audio | Buffering pauses | Peak memory |
+|---|---|---|---|---|---|---|
+| Piper, 16 threads | 53.0 min | 4 min 39 s | 11.4× | 5.6 s | 0 | 485 MiB |
+| Piper, low-end | 53.0 min | 23 min 15 s | 2.3× | 13.9 s | **0** | 481 MiB |
+| Kokoro, 16 threads | 58.9 min | 12 min 14 s | 4.8× | 5.0 s | 0 | 1.59 GiB |
+| Kokoro, low-end (first 30 paragraphs) | 9.9 min | 9 min 41 s | 1.02× | 21.0 s | 2, 6.9 s in all (longest 4.6 s) | 1.01 GiB |
+
+Peak memory is the whole tree: Sonara's Python worker (about 60 MiB) plus the Piper worker, or the one Kokoro process. Kokoro's memory grows over a long run (1.0 GiB after 10 minutes of audio, 1.6 GiB after an hour); it is within the 4 GiB limit in both runs.
+
+**Pass mark** (from the 2.0 plan): no buffering pauses with Piper on the low-end setup. **Met:** the listener never waits, and Piper finishes the document 23 minutes into a 53-minute listen. Kokoro on the same setup runs at about real time and pauses twice in ten minutes; it is usable on two cores but not smooth, so four or more cores are recommended for Kokoro.
+
+**CPU time per second of audio** on this CPU: Piper 0.82 s, Kokoro 1.89 s (summed over all threads). Playback keeps up when the cores can supply that in a second. Two cores of a CPU with half this one's per-core speed would give Piper about 1.2 seconds of audio per second, close to the edge; Kokoro would fall behind.
+
+### Desktop app and assistant
+
+The desktop end-to-end test (`e2e/desktop-smoke.mjs`), measured as a whole with `SONARA_E2E_LLAMA_GGUF` set to Llama 3.2 3B Instruct Q4_K_M: the app opens a document from the library, streams 26 passages with Piper, plays them with word highlighting, then `llama-server` answers a question in the assistant drawer, streamed. Debug build; a release build's app process is smaller.
+
+| Process | Peak memory |
+|---|---|
+| Desktop app (Rust) | 239 MiB |
+| WebKit (web, network and driver processes) | 396 MiB |
+| Piper worker | 251 MiB |
+| Synthesis worker (Python) | 42 MiB |
+| Assistant worker (Python, HTTP provider) | 29 MiB |
+| `llama-server`, 3B Q4_K_M, 4,096-token context | 3.8 GiB |
+
+So the app with Piper needs about 0.9 GiB while it prepares speech, and a 3B local assistant adds about 4 GiB more. The streamed answer showed its first text in the drawer before it was complete.
+
+### Disk
+
+| Item | Size |
+|---|---|
+| Installed app, Linux `.deb` 2.0.1 | 209 MiB (download 153 MiB; AppImage 212 MiB; macOS `.dmg` 104 MiB) |
+| A Piper voice (medium) | 61 MB |
+| Kokoro model and voices | 338 MB |
+| Audio of one hour of speech (Piper, 22 kHz) | 135 MB in the session, and a copy of up to that much in the audio cache |
+| A 3B or 4B Q4_K_M model for the assistant | 1.9–2.4 GB |
+
+Only the current session is kept. The audio cache is capped at 512 MiB (the standard resource profile) and can be cleared in Settings → Storage, so an hour-long document needs about 270 MB while it is open.
+
+### Reproducing
+
+```sh
+# One hour of Piper, unconstrained
+.venv/bin/python packaging/measure_resources.py --label "Piper" --manifest out/audio_chunks.json --json piper.json -- \
+  .venv/bin/python sonara.py read hour.txt --voice en_US-ryan-medium --data-dir models/piper \
+  --output-dir out --cache-dir "$(mktemp -d)" --no-combined-audio
+
+# The same on the low-end setup
+systemd-run --user --scope -q -p CPUQuota=200% -p MemoryMax=4G -p MemorySwapMax=0 \
+  .venv/bin/python packaging/measure_resources.py ... (as above)
+
+# Kokoro: add --engine kokoro --voice af_sarah --kokoro-dir models/kokoro (Python 3.12 or 3.13 with kokoro-onnx 0.6.1)
+
+# The desktop app and a local assistant
+SONARA_E2E_LLAMA_GGUF=/path/to/model.gguf .venv/bin/python packaging/measure_resources.py --json desktop.json -- \
+  xvfb-run -a node e2e/desktop-smoke.mjs
+```
+
+The earlier reports below predate 2.0 and measured single passages; their figures are not comparable with these.
+
 ## Reproducible baseline run (2026-10-29)
 
 This workspace was measured on Linux x86_64, kernel 7.0.0-31-generic, Python 3.14.4, Piper 1.8.0, and ONNX Runtime 1.31.0. The host reports 16 logical CPUs and 22 GiB RAM (15 GiB available during the snapshot). ORT reports `CPUExecutionProvider` and `AzureExecutionProvider`; no GPU device or provider was available. Models: Piper `en_US-john-medium.onnx` (Float32, 22,050 Hz) and Kokoro `kokoro-v1.0.onnx` / `voices-v1.0.bin`.

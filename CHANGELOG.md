@@ -2,6 +2,19 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
+## Unreleased
+
+### Added
+
+- The reading view highlights the word being spoken inside the spoken passage. Piper voices exported with phoneme alignments give real word times; other voices, including the stock Piper voices and Kokoro, get an estimate from word length and pauses at punctuation (the "Highlight words" button says when). The button turns it off. Documents prepared before this version show the passage only, until they are prepared again.
+- Assistant answers and summaries appear as they are written. Stop keeps the part already written.
+- Summaries of the open document cite passages, with the same page chips as answers.
+- Settings → Storage lists the assistant's embeddings per document and clears one document's at a time. Embeddings left in `~/.cache/sonara/embeddings` by Sonara 1.x are shown, and can be cleared, when there are any.
+
+### Fixed
+
+- A `llama-server` that Sonara runs no longer outlives Sonara if it crashes. On Linux it is stopped by the system when Sonara exits; on every platform Sonara records the servers it starts and stops any still running at the next launch.
+
 ## v2.0.1 - 2026-11-28
 
 The first published 2.0 release; v2.0.0 was tagged but never published (see below). Sonara 2.0 starts playback after the first passage instead of after the whole document, and makes the assistant cite the document it reads. Linux x86_64 and macOS Apple Silicon only; Windows installers are still not built.
