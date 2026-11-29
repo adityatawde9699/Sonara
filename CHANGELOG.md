@@ -21,6 +21,10 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - The window opens at the size and state it was closed in.
 - Logging out or `kill` no longer leaves Sonara's work unsaved: SIGTERM, SIGINT and SIGHUP stop the workers and save the window, as closing does.
 - The player no longer shows Play during the pause between passages, and pausing there holds the rest of the pause.
+- Reading pauses when the headphones or other output device go away, instead of carrying on through the speakers, and when the computer goes to sleep (Linux). It stays paused afterwards.
+- If Sonara closes while preparing speech, the next launch offers the document again, reusing the passages already made and keeping your place.
+- Retrying a passage after an error continues from where it stopped.
+- A document opened from the file manager while a previous session is restored is no longer replaced by that session.
 
 ## v2.1.0 - 2026-11-29
 

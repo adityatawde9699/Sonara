@@ -27,16 +27,29 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 
 | Check | How | Result |
 |---|---|---|
-| Command-line document, speech, MediaSession, MPRIS, window size across a restart, clean SIGTERM exit (every child process stops), paused restore, single-instance hand-over | `e2e/desktop-integration.mjs` on GNOME Wayland, and under `dbus-run-session -- xvfb-run` | passes on both. Added to CI after the smoke test |
+| Command-line document, speech, MediaSession, MPRIS, window size across a restart, clean SIGTERM exit (every child process stops), paused restore, single-instance hand-over, a SIGKILL during synthesis (no orphaned workers; the document is offered again and resumes paused) | `e2e/desktop-integration.mjs` on GNOME Wayland, and under `dbus-run-session -- xvfb-run` | passes on both. Added to CI after the smoke test |
 | Existing smoke test | `e2e/desktop-smoke.mjs` | passes |
 | Tray menu, Hide/Show, Play from the tray while hidden, labels following playback, Quit leaving no D-Bus names | dbusmenu `Event`/`GetLayout` calls through `busctl` on GNOME (AppIndicator extension) | as described |
 | Notification when speech becomes ready while hidden | `dbus-monitor` on `org.freedesktop.Notifications.Notify` | sent |
 | No tray library | Sonara run in `bwrap` with `libappindicator3` masked | starts, logs "the system tray is unavailable", exits cleanly on SIGTERM |
 | Window growth on Wayland | three relaunches | the size stays the same (the window-state plugin grew it by the header bar and shadow each launch, so it was replaced) |
 | `.deb` | `tauri build --debug --bundles deb` with the pinned CLI 2.10.1 | `Exec=sonara-desktop %F` with the five MIME types; `desktop-file-validate` passes |
-| Unit tests | `cargo test`, `npm test` | Rust 74 pass (1 ignored), frontend 135 pass, Python 266 (7 skipped) |
+| Unit tests | `cargo test`, `npm test` | Rust 75 pass (1 ignored), frontend 142 pass, Python 266 (7 skipped) |
 | Lint and format | `cargo clippy --all-targets -D warnings`, `cargo fmt --check`, `tsc -b`, `npm run lint` | clean; the three `ReaderPanel.tsx` lint warnings were already there before this work |
 | Audit | `cargo audit` against master's lockfile | no new advisories; the new crates are in `THIRD_PARTY_RUST.md` |
+
+## Playback (Phase 2)
+
+| Situation | Behaviour | How it was checked |
+|---|---|---|
+| The default output changes while playing (headset connected, output switched in Settings) | Playback moves to the new device without a gap | PipeWire null sinks created with `pw-cli` and made default with `wpctl` while Sonara played; `currentTime` kept advancing |
+| The output device disappears (Bluetooth headset off, USB unplugged) | Sonara pauses and keeps the position, so the narration does not jump to the speakers. Play resumes on the device that remains | The playing sink destroyed with `pw-cli destroy`; Sonara showed Paused at the same time, then played on the speakers (muted for the test) |
+| The element is paused by something other than Sonara | The player, tray and media controls show Paused, and the position is saved. `handlePause` in `useAudioPlayer.ts`; before, only WebKit's route through MediaSession's pause handler kept them right | Native: `audio.pause()` with the MediaSession handler removed. Unit tests |
+| The computer goes to sleep while playing | Sonara holds a logind delay inhibitor only while playing, pauses on `PrepareForSleep`, then releases it; it stays paused after waking (`power.rs`, Linux) | Native: the inhibitor appears in `systemd-inhibit --list` while playing and goes when paused; the pause path through the `pause` action. The real sleep signal has not been sent (that needs an actual suspend) |
+| Playback with the window hidden in the tray | The pauses between passages are kept: 563–566 ms hidden, 565–584 ms visible, for a planned 520 ms | Gaps between `ended` and the next `playing`, measured on GNOME Wayland |
+| A media error partway through a passage | Retry continues from where it failed (before, from where the passage was loaded) | Unit test |
+| Sonara is killed or quits while preparing speech | No worker outlives it. The next launch reopens the document with an explanation; preparing it again reuses the finished passages (26 of 40 ready in 0.4 s, against 2.3 s for the first 5) and resumes paused where the listener was. The record (`interrupted-job.json`) is offered once, and cancelling or finishing removes it | `e2e/desktop-integration.mjs` step 6 |
+| A document opened at launch when a previous session exists | Shown after the session is restored, instead of being replaced by it. This was a Phase 1 bug the new end-to-end step found | Unit test that fails without the fix; the end-to-end step |
 
 ## Not verified
 
@@ -45,4 +58,6 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 - **Drag and drop.** The handler is unit-tested; a real drop has not been simulated.
 - **Launch at login.** Neither the autostart entry nor a real login has been tested.
 - **Windows and macOS** entirely: the tray, notifications, file associations, `RunEvent::Opened`, and the Windows-only code. `cargo clippy --target x86_64-pc-windows-msvc` could not run on this host (no `llvm-rc` for the resource compiler).
+- **System sleep.** The pause path and the inhibitor are verified; logind's `PrepareForSleep` signal itself has not been received in a test. Windows and macOS do not pause before sleep.
+- **Bluetooth hardware.** Device removal was tested with virtual PipeWire sinks, which is what a disconnected headset looks like to the audio server, but not with a real headset, and not with PulseAudio without PipeWire.
 - **KDE and other trays**, and GNOME without the AppIndicator extension, where the tray is not shown at all.

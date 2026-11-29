@@ -235,6 +235,44 @@ describe("useSonara player", () => {
     expect(result.current.playerState.hasError).toBe(false);
   });
 
+  it("shows a pause it did not ask for, such as the headphones being unplugged", async () => {
+    const { result } = await renderReadyPlayer();
+    setReadyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    await act(async () => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(true);
+    Object.defineProperty(audio, "currentTime", { configurable: true, writable: true, value: 4 });
+    tauri.saveProgress.mockClear();
+    act(() => result.current.handlePause());
+    expect(result.current.playerState.isPlaying).toBe(false);
+    expect(tauri.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ segment: 0, offsetSeconds: 4 }));
+    // Play carries on from the same place.
+    await act(async () => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(true);
+    expect(audio.currentTime).toBe(4);
+  });
+
+  it("leaves the pause at the end of a passage to the ended handler", async () => {
+    const { result } = await renderReadyPlayer();
+    setReadyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    await act(async () => result.current.togglePlayback());
+    Object.defineProperty(audio, "ended", { configurable: true, value: true });
+    act(() => result.current.handlePause());
+    expect(result.current.playerState.isPlaying).toBe(true);
+  });
+
+  it("retries a passage from where it failed", async () => {
+    const { result } = await renderReadyPlayer();
+    setReadyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    await act(async () => result.current.togglePlayback());
+    Object.defineProperty(audio, "currentTime", { configurable: true, writable: true, value: 6.5 });
+    act(() => result.current.handleError());
+    expect(result.current.playerState.canRetry).toBe(true);
+    act(() => result.current.retryPassage());
+    await act(async () => result.current.handleLoadedMetadata());
+    expect(audio.currentTime).toBe(6.5);
+    expect(play).toHaveBeenCalledTimes(2);
+  });
+
   it("ignores media events from a stale source", async () => {
     const { result } = await renderReadyPlayer();
     // Browsers set currentSrc once a source loads; jsdom leaves it empty.

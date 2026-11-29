@@ -38,6 +38,8 @@ pub(crate) enum Action {
     QuickSearch,
     OpenLibrary,
     OpenSettings,
+    /// Pause if playing (the computer is about to sleep). Never bound to a key.
+    Pause,
 }
 
 impl Action {
@@ -61,6 +63,7 @@ impl Action {
             Action::QuickSearch => "quick-search",
             Action::OpenLibrary => "open-library",
             Action::OpenSettings => "open-settings",
+            Action::Pause => "pause",
         }
     }
 
@@ -74,6 +77,7 @@ impl Action {
             Action::QuickSearch,
             Action::OpenLibrary,
             Action::OpenSettings,
+            Action::Pause,
         ]
         .into_iter()
         .find(|action| action.id() == id)
@@ -89,6 +93,7 @@ impl Action {
             Action::QuickSearch => "Search the library",
             Action::OpenLibrary => "Open the library",
             Action::OpenSettings => "Open settings",
+            Action::Pause => "Pause reading",
         }
     }
 
@@ -97,6 +102,7 @@ impl Action {
         !matches!(
             self,
             Action::PlayPause
+                | Action::Pause
                 | Action::NextPassage
                 | Action::PreviousPassage
                 | Action::ToggleWindow
@@ -111,7 +117,7 @@ impl Action {
             Action::PreviousPassage => "CommandOrControl+Alt+Comma",
             Action::OpenDocument => "CommandOrControl+Alt+O",
             Action::QuickSearch => "CommandOrControl+Alt+F",
-            Action::OpenLibrary | Action::OpenSettings => "",
+            Action::OpenLibrary | Action::OpenSettings | Action::Pause => "",
         }
     }
 }
@@ -300,7 +306,7 @@ pub(crate) struct Desktop {
     pub window_state: crate::window_state::WindowStateStore,
     /// The latest open failure, for a webview that was not listening yet.
     pending_open_error: Mutex<Option<String>>,
-    playing: AtomicBool,
+    pub(crate) playing: AtomicBool,
     track_pending: AtomicBool,
     /// Set once the user has been told the window went to the tray.
     told_about_tray: AtomicBool,
@@ -331,6 +337,10 @@ impl Desktop {
 
     /// Run the app-wide cleanup only once (window close and app exit both
     /// reach it).
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.shut_down.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn begin_shutdown(&self) -> bool {
         !self.shut_down.swap(true, Ordering::SeqCst)
     }
@@ -712,6 +722,7 @@ pub(crate) fn set_playing(app: &AppHandle, playing: bool) {
     app.state::<Desktop>()
         .playing
         .store(playing, Ordering::SeqCst);
+    crate::power::playing_changed(playing);
     refresh_tray(app);
 }
 

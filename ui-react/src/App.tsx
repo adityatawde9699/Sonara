@@ -389,7 +389,7 @@ export default function App() {
             onRetry={sonara.retryPassage} onSkip={sonara.skipPassage}
             onLoadedMetadata={sonara.handleLoadedMetadata} onTimeUpdate={sonara.handleTimeUpdate}
             onError={sonara.handleError} onPlaying={sonara.handlePlaying} onEnded={sonara.handleEnded}
-            onCanPlay={sonara.handleCanPlay} onWaiting={sonara.handleWaiting}
+            onCanPlay={sonara.handleCanPlay} onWaiting={sonara.handleWaiting} onAudioPause={sonara.handlePause}
           />
         )}
       </div>

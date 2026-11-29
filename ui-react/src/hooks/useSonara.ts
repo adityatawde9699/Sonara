@@ -57,6 +57,13 @@ const COMPOSITE_WIDGETS =
 export function useSonara() {
   const tauriAvailable = isTauriAvailable();
   const [phase, setPhase] = useState<AppPhase>("idle");
+  // Settles once the saved session has been restored (or found missing), so
+  // a document opened at launch is shown after it, not replaced by it.
+  const [startup] = useState(() => {
+    let settle = () => {};
+    const restored = new Promise<void>((resolve) => { settle = resolve; });
+    return { restored, settle };
+  });
   const [documentName, setDocumentName] = useState("");
   const [statusText, setStatusText] = useState("Your file stays on this device.");
   const [errorText, setErrorText] = useState(
@@ -207,6 +214,7 @@ export function useSonara() {
    * Resolves to null when nothing was waiting.
    */
   const receiveOpenedDocument = useCallback(async (): Promise<OpenDocumentOutcome | null> => {
+    await startup.restored;
     let opened;
     try {
       opened = await takeOpenedDocument();
@@ -224,12 +232,14 @@ export function useSonara() {
       ? ` · Sonara opens one document at a time, so ${opened.ignored} other ${opened.ignored === 1 ? "file was" : "files were"} not opened`
       : "";
     setDocumentName(opened.displayName);
-    setStatusText(`${opened.sourceSha256 ? "Prepared before, so most of its speech is cached" : "Opened on this device"} · ready to prepare speech${others}`);
+    setStatusText(opened.origin === "interrupted"
+      ? "Sonara closed before this document's speech was ready · prepare speech to finish it; passages already made are reused"
+      : `${opened.sourceSha256 ? "Prepared before, so most of its speech is cached" : "Opened on this device"} · ready to prepare speech${others}`);
     setErrorText("");
     setPhase("selected");
     phaseRef.current = "selected";
     return "selected";
-  }, [suspend]);
+  }, [startup, suspend]);
 
   const beginSynthesis = useCallback(async () => {
     suspend();
@@ -393,6 +403,8 @@ export function useSonara() {
         if (savedSession) await showSession(savedSession);
       } catch (error) {
         setErrorText(String(error));
+      } finally {
+        startup.settle();
       }
     };
 
@@ -402,7 +414,7 @@ export function useSonara() {
       unlistenFn?.();
       unlistenProgressFn?.();
     };
-  }, [completeSession, handleSynthesisProgress, openSession, refreshLibrary, showSession, suspend, tauriAvailable]);
+  }, [completeSession, handleSynthesisProgress, openSession, refreshLibrary, showSession, startup, suspend, tauriAvailable]);
 
   return {
     // State
@@ -473,5 +485,6 @@ export function useSonara() {
     handleEnded: player.handleEnded,
     handleCanPlay: player.handleCanPlay,
     handleWaiting: player.handleWaiting,
+    handlePause: player.handlePause,
   };
 }

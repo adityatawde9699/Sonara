@@ -53,6 +53,9 @@ export function useDesktop({ sonara, onOpened, onOpenLibrary, onQuickSearch }: D
       case "play-pause":
         if (current.listening) current.sonara.togglePlayback();
         break;
+      case "pause":
+        if (current.sonara.playerState.isPlaying) current.sonara.pausePlayback();
+        break;
       case "next-passage":
         passageStep(1);
         break;

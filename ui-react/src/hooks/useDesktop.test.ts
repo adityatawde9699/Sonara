@@ -103,6 +103,7 @@ async function renderReady() {
   return rendered;
 }
 
+const audioPlayCount = () => (audio.play as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
 const act_ = (action: DesktopAction) => act(() => backend.handlers["desktop-action"](action));
 
 beforeEach(() => {
@@ -134,6 +135,20 @@ describe("useDesktop", () => {
     await act_("play-pause");
     expect(audio.pause).toHaveBeenCalled();
     await waitFor(() => expect(result.current.sonara.playerState.isPlaying).toBe(false));
+    await waitFor(() => expect(backend.setPlaying).toHaveBeenLastCalledWith(false));
+  });
+
+  it("pauses before the computer sleeps, and never starts playback for it", async () => {
+    const { result } = await renderReady();
+    await act_("pause");
+    expect(audio.play).not.toHaveBeenCalled();
+    expect(result.current.sonara.playerState.isPlaying).toBe(false);
+
+    await act_("play-pause");
+    await waitFor(() => expect(result.current.sonara.playerState.isPlaying).toBe(true));
+    await act_("pause");
+    expect(audio.pause).toHaveBeenCalled();
+    expect(result.current.sonara.playerState.isPlaying).toBe(false);
     await waitFor(() => expect(backend.setPlaying).toHaveBeenLastCalledWith(false));
   });
 
@@ -197,6 +212,35 @@ describe("useDesktop", () => {
     const rendered = renderDesktop();
     await waitFor(() => expect(rendered.onOpened).toHaveBeenCalledWith("selected"));
     expect(rendered.result.current.sonara.documentName).toBe("report.pdf");
+  });
+
+  it("offers again a document Sonara stopped preparing", async () => {
+    backend.opened.push({ displayName: "long.pdf", sourceSha256: null, isCurrent: false, ignored: 0, origin: "interrupted" });
+    const rendered = renderDesktop();
+    await waitFor(() => expect(rendered.onOpened).toHaveBeenCalledWith("selected"));
+    expect(rendered.result.current.sonara.documentName).toBe("long.pdf");
+    expect(rendered.result.current.sonara.statusText).toMatch(/closed before this document's speech was ready/);
+    expect(audioPlayCount()).toBe(0);
+  });
+
+  it("shows a launch document after the previous session is restored, not under it", async () => {
+    let restore = (_value: FrontendSession) => {};
+    vi.mocked(tauri.currentSession).mockImplementationOnce(() => new Promise((resolve) => { restore = resolve; }));
+    backend.opened.push({ displayName: "report.pdf", sourceSha256: null, isCurrent: false, ignored: 0, origin: "launch" });
+    const rendered = renderDesktop();
+    await waitFor(() => expect(backend.handlers["document-opened"]).toBeDefined());
+    // The restore finishes after the event listeners are up.
+    await act(async () => restore(session));
+    await waitFor(() => expect(rendered.onOpened).toHaveBeenCalledWith("selected"));
+    expect(rendered.result.current.sonara.phase).toBe("selected");
+    expect(rendered.result.current.sonara.documentName).toBe("report.pdf");
+  });
+
+  it("recognises a launch document that is the restored session", async () => {
+    backend.opened.push({ displayName: "book.epub", sourceSha256: SHA, isCurrent: true, ignored: 0, origin: "launch" });
+    const rendered = renderDesktop();
+    await waitFor(() => expect(rendered.onOpened).toHaveBeenCalledWith("current"));
+    expect(rendered.result.current.sonara.phase).toBe("ready");
   });
 
   it("shows the drop overlay only while a document is dragged over", async () => {

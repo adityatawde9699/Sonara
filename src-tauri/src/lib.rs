@@ -17,6 +17,7 @@ mod migrate;
 mod models;
 mod pickers;
 mod portal;
+mod power;
 mod process_tree;
 mod runtime;
 mod secrets;
@@ -530,6 +531,7 @@ fn start_reading(
             storage::remove_run(&output_dir);
             format!("Could not start the Sonara Python worker: {error}")
         })?;
+    storage::mark_job_started(&app_data, &document);
     let child = Arc::new(Mutex::new(child));
     let cancelled = Arc::new(AtomicBool::new(false));
     *active = Some(ActiveJob {
@@ -1106,6 +1108,11 @@ fn monitor_worker(
         Ok(_) => load_reader_session(&output_dir, &document_path),
     };
 
+    // Quitting mid-job keeps the record, so the next launch offers the
+    // document again; finishing, failing or cancelling clears it.
+    if !app.state::<desktop::Desktop>().is_shutting_down() {
+        storage::mark_job_ended(&app_data);
+    }
     if let Ok(state) = app.state::<AppState>().inner().active.lock() {
         if state.as_ref().is_some_and(|job| job.id == job_id) {
             drop(state);
@@ -1446,6 +1453,7 @@ pub fn run() {
                 return Ok(());
             }
             signals::install(app.handle());
+            power::install(app.handle());
             let lookup_app = app.handle().clone();
             let audio_server = AudioServer::start(Arc::new(move |hash: &str, index: usize| {
                 session_audio_lookup(lookup_app.state::<AppState>().inner(), hash, index)
@@ -1489,7 +1497,16 @@ pub fn run() {
             shortcuts::apply(handle);
             let args: Vec<String> = std::env::args().collect();
             let cwd = std::env::current_dir().unwrap_or_default();
-            desktop::open_external(handle, desktop::document_args(&args, &cwd), "launch");
+            let documents = desktop::document_args(&args, &cwd);
+            let interrupted = storage::take_interrupted_job(&app_data);
+            match interrupted {
+                // A document Sonara stopped preparing comes back, unless the
+                // launch names documents of its own.
+                Some(path) if documents.is_empty() && path.is_file() => {
+                    desktop::open_external(handle, vec![path], "interrupted");
+                }
+                _ => desktop::open_external(handle, documents, "launch"),
+            }
             desktop::show_on_launch(handle, &args, &app_data);
             Ok(())
         })

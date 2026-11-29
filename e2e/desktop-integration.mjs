@@ -8,7 +8,10 @@
 //      every worker Sonara started;
 //   4. the next launch restores the session paused;
 //   5. "Open With" while Sonara runs: a second launch with a file hands it to
-//      the running instance and exits.
+//      the running instance and exits;
+//   6. a crash while speech is being prepared: no worker outlives Sonara, and
+//      the next launch offers the document again, reusing finished passages
+//      and resuming paused where the listener was.
 //
 // Usage (Linux, after `npm run build` in ui-react and `cargo build` in
 // src-tauri; needs tauri-driver, WebKitWebDriver, a Piper voice, a D-Bus
@@ -114,6 +117,8 @@ async function main() {
   mkdirSync(dataHome);
   const first = join(work, "launch-notes.md");
   writeFileSync(first, "# Launch notes\n\nSonara opened this file from its command line.\n\nIt prepared the speech on this device.\n");
+  const long = join(work, "long notes.txt");
+  writeFileSync(long, Array.from({ length: 40 }, (_, i) => `Paragraph ${i + 1} talks about something for a little while, so that synthesis takes some time.`).join("\n\n") + "\n");
   const second = join(work, "handed over.txt");
   writeFileSync(second, "A second launch handed this file to the running Sonara.\n");
   const env = { ...process.env, XDG_DATA_HOME: dataHome };
@@ -229,6 +234,48 @@ async function main() {
       throw new Error(JSON.stringify(card));
     });
     console.log("  the second launch exited and the running window opened the file");
+
+    step("a crash while preparing speech, then the next launch");
+    await webdriver("DELETE", `/session/${session}`).catch(() => undefined);
+    session = undefined;
+    await waitFor("the previous Sonara to exit", async () => {
+      try { appPid(); return null; } catch { return true; }
+    }, 15_000);
+    await launch([long]);
+    await click("#start-synthesis");
+    const ready = (count) => async () => {
+      const match = (await bodyText()).match(/(\d+) of \d+ passages ready/);
+      return match && Number(match[1]) >= count ? match[0] : null;
+    };
+    await waitFor("the first passages", ready(3), SYNTHESIS_TIMEOUT_MS);
+    await click("button[aria-label='Play audio narration']");
+    await waitFor("playback", async () => (await run("return !document.querySelector('audio')?.paused")));
+    await sleep(1200);
+    await click("button[aria-label='Pause audio narration']");
+    const listenedTo = await run("return document.querySelector('audio').currentTime");
+    await sleep(1200); // progress is saved within a second
+    const crashed = appPid();
+    const crashedWorkers = descendants(crashed);
+    process.kill(crashed, "SIGKILL");
+    await waitFor("the crashed Sonara to go", async () => !alive(crashed), 15_000);
+    const orphans = await waitFor("its workers to stop", async () => (crashedWorkers.some(alive) ? null : true), 15_000)
+      .catch(() => crashedWorkers.filter(alive));
+    if (orphans !== true) throw new Error(`workers outlived a crash: ${orphans.join(", ")}`);
+    await webdriver("DELETE", `/session/${session}`).catch(() => undefined);
+    await launch();
+    await waitFor("the interrupted document", async () => {
+      const card = await run(`return [document.querySelector("#document-title")?.textContent ?? "", document.querySelector("#document-detail")?.textContent ?? ""]`);
+      if (card[0] === "long notes.txt" && /closed before this document's speech was ready/.test(card[1])) return true;
+      throw new Error(JSON.stringify(card));
+    });
+    await click("#start-synthesis");
+    await waitFor("the restored position", async () => {
+      const audio = await run("return [document.querySelector('audio')?.getAttribute('src') ?? '', document.querySelector('audio')?.currentTime ?? 0]");
+      if (audio[0].endsWith("/0") && Math.abs(audio[1] - listenedTo) < 1.5) return true;
+      throw new Error(JSON.stringify(audio));
+    }, SYNTHESIS_TIMEOUT_MS);
+    if (!(await run("return document.querySelector('audio').paused"))) throw new Error("playback resumed on its own after a crash");
+    console.log(`  ${crashedWorkers.length} child process(es) stopped with the crash; reopened at ${listenedTo.toFixed(1)} s, paused`);
 
     console.log("Desktop integration test passed.");
   } finally {

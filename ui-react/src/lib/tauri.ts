@@ -646,7 +646,9 @@ export type DesktopAction =
   | "open-document"
   | "quick-search"
   | "open-library"
-  | "open-settings";
+  | "open-settings"
+  /** Pause if playing; sent before the computer sleeps. */
+  | "pause";
 
 /** Actions that can have an OS-wide shortcut, in display order. */
 export const SHORTCUT_ACTIONS: DesktopAction[] = [
@@ -667,6 +669,7 @@ export const SHORTCUT_LABELS: Record<DesktopAction, string> = {
   "quick-search": "Search the library",
   "open-library": "Open the library",
   "open-settings": "Open settings",
+  pause: "Pause reading",
 };
 
 export interface DesktopSettings {
@@ -705,7 +708,8 @@ export interface OpenedDocument {
   sourceSha256: string | null;
   isCurrent: boolean;
   ignored: number;
-  origin: "launch" | "drop" | "instance";
+  /** "interrupted": Sonara stopped before this document's speech was ready. */
+  origin: "launch" | "drop" | "instance" | "interrupted";
 }
 
 export async function desktopSettings(): Promise<DesktopStatus> {

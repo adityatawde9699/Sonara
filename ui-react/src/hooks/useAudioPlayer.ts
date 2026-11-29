@@ -214,6 +214,11 @@ export function useAudioPlayer() {
 
   const showAudioError = useCallback((reason?: string) => {
     clearLoadTimer();
+    // Retry continues from where the passage failed, not from where it was loaded.
+    const failedAt = audioRef.current?.currentTime ?? 0;
+    if (audioRef.current && audioRef.current.readyState >= HTMLMediaElement.HAVE_METADATA && failedAt > 0) {
+      pendingOffsetRef.current = failedAt;
+    }
     resumeAfterErrorRef.current = isPlayingRef.current || pendingAutoplayRef.current;
     pendingAutoplayRef.current = false;
     hasErrorRef.current = true;
@@ -675,6 +680,21 @@ export function useAudioPlayer() {
     }
   }, [isExpectedAudioSource, loadChunk, persistProgress, scheduleNextPassage, updatePlayerState]);
 
+  /**
+   * The element paused without Sonara asking: the output device went away,
+   * or the system paused it. Show it as paused and keep the position.
+   * Sonara's own pauses have already cleared `isPlayingRef`, and the pause
+   * that comes with the end of every passage is left to `handleEnded`.
+   */
+  const handlePause = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || audio.ended || !isExpectedAudioSource()) return;
+    if (!isPlayingRef.current || waitRef.current || narrationTimerRef.current !== null) return;
+    isPlayingRef.current = false;
+    updatePlayerState({ isPlaying: false, statusMessage: "Paused." });
+    void persistProgress();
+  }, [isExpectedAudioSource, persistProgress, updatePlayerState]);
+
   const handleCanPlay = useCallback(() => {
     if (isExpectedAudioSource() && !isPlayingRef.current) {
       updatePlayerState({ statusMessage: `Audio loaded · passage ${segmentRef.current + 1} is ready.` });
@@ -718,5 +738,6 @@ export function useAudioPlayer() {
     handleEnded,
     handleCanPlay,
     handleWaiting,
+    handlePause,
   };
 }
