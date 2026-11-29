@@ -246,6 +246,9 @@ export default function App() {
               activeChunk={sonara.playerState.segment}
               onPlayFromChunk={(index) => sonara.seekToChunk(index, true)}
               jumpTarget={jumpTarget}
+              getPassageTime={sonara.passageTime}
+              isPlaying={sonara.playerState.isPlaying}
+              position={sonara.playerState.globalPosition}
             /></section>
           ) : <>
           {!sonara.tauriReady && (

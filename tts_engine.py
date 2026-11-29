@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from audio_processing import AUDIO_FINISH_VERSION, finish_wav
+from audio_processing import AUDIO_FINISH_VERSION, finish_wav_trimmed
 from narration import NarrationPlan, NarrationUnit, VoiceProfile, voice_profile
 
 
@@ -123,6 +123,9 @@ class SynthesizedChunk:
     audio_format: AudioFormat
     duration_seconds: float
     cached: bool = False
+    # Word (start, end[, sounds]) from the engine, times in seconds, when
+    # it reported them.
+    word_times: tuple[tuple[float, ...], ...] | None = None
 
 
 class SpeechEngine(Protocol):
@@ -292,15 +295,17 @@ class SynthesisStream:
                     # Trim edge silence, match level and fade before caching,
                     # so cached and fresh chunks sound the same.
                     try:
-                        finish_wav(wav_path)
+                        _, lead = finish_wav_trimmed(wav_path)
                     except (OSError, ValueError, wave.Error) as exc:
                         raise TtsError(f"Could not finish synthesized audio for unit {unit.id}: {exc}") from exc
+                    _shift_word_sidecar(wav_path, lead)
                     if self.cache_dir is not None:
                         wav_path = self._cache_store(wav_path, unit)
                 audio_format, duration = _inspect_wav(
                     wav_path,
                     expected=self.engine.capabilities.audio_format,
                 )
+                word_times = read_word_sidecar(wav_path, audio_format.sample_rate)
                 chunk = SynthesizedChunk(
                     sequence=sequence,
                     unit_id=unit.id,
@@ -313,6 +318,7 @@ class SynthesisStream:
                     audio_format=audio_format,
                     duration_seconds=duration,
                     cached=cached,
+                    word_times=word_times,
                 )
                 if not self._put(chunk):
                     return
@@ -369,6 +375,7 @@ class SynthesisStream:
             _inspect_wav(path, expected=self.engine.capabilities.audio_format)
         except (OSError, wave.Error, TtsError):
             path.unlink(missing_ok=True)
+            word_sidecar(path).unlink(missing_ok=True)
             return None, False
         os.utime(path, None)
         return path, True
@@ -383,7 +390,14 @@ class SynthesisStream:
             except (OSError, wave.Error, TtsError):
                 destination.unlink(missing_ok=True)
         temporary = destination.with_name(f".{destination.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        sidecar = word_sidecar(source)
         try:
+            # The word times first, so a cached WAV never has someone else's.
+            if sidecar.is_file():
+                shutil.copyfile(sidecar, temporary)
+                os.replace(temporary, word_sidecar(destination))
+            else:
+                word_sidecar(destination).unlink(missing_ok=True)
             shutil.copyfile(source, temporary)
             os.replace(temporary, destination)
         finally:
@@ -392,6 +406,47 @@ class SynthesisStream:
         if self._stored_since_prune >= self._prune_every_bytes:
             self._prune_cache()
         return destination
+
+
+def word_sidecar(wav_path: Path) -> Path:
+    """Where an engine records a WAV's word boundaries: ``<name>.words.json``."""
+    return wav_path.with_name(wav_path.stem + ".words.json")
+
+
+def write_word_sidecar(wav_path: Path, word_samples: object) -> None:
+    """Record word (start, end[, sounds]) samples for ``wav_path``; drop malformed input."""
+    sidecar = word_sidecar(wav_path)
+    valid = isinstance(word_samples, list) and word_samples and all(
+        isinstance(item, list) and len(item) in (2, 3) and all(type(v) is int and v >= 0 for v in item)
+        for item in word_samples
+    )
+    if not valid:
+        sidecar.unlink(missing_ok=True)
+        return
+    sidecar.write_text(json.dumps({"word_samples": word_samples}), encoding="utf-8")
+
+
+def _shift_word_sidecar(wav_path: Path, lead_samples: int) -> None:
+    """Move word boundaries back by the leading samples finishing trimmed."""
+    sidecar = word_sidecar(wav_path)
+    if lead_samples <= 0 or not sidecar.is_file():
+        return
+    try:
+        pairs = json.loads(sidecar.read_text(encoding="utf-8"))["word_samples"]
+        shifted = [[max(0, item[0] - lead_samples), max(0, item[1] - lead_samples), *item[2:]] for item in pairs]
+    except (OSError, ValueError, KeyError, TypeError):
+        sidecar.unlink(missing_ok=True)
+        return
+    write_word_sidecar(wav_path, shifted)
+
+
+def read_word_sidecar(wav_path: Path, sample_rate: int) -> tuple[tuple[float, ...], ...] | None:
+    """Word (start, end[, sounds]) recorded for ``wav_path``, times in seconds."""
+    try:
+        items = json.loads(word_sidecar(wav_path).read_text(encoding="utf-8"))["word_samples"]
+        return tuple((item[0] / sample_rate, item[1] / sample_rate, *item[2:]) for item in items)
+    except (OSError, ValueError, KeyError, TypeError, ZeroDivisionError):
+        return None
 
 
 def _inspect_wav(path: Path, expected: AudioFormat | None = None) -> tuple[AudioFormat, float]:
@@ -449,6 +504,7 @@ def prune_audio_cache(
             path.unlink()
         except FileNotFoundError:
             continue
+        word_sidecar(path).unlink(missing_ok=True)
         total -= size
         removed += 1
     return removed, total
@@ -569,6 +625,7 @@ class PiperEngine:
             noise_scales=self.noise_scales,
             sentence_pause_ms=self.profile.sentence_pause_ms,
         )
+        write_word_sidecar(output_path, response.get("word_samples"))
         audio_format = AudioFormat(
             response.get("sample_rate", 0),
             response.get("channels", 0),
@@ -799,6 +856,8 @@ class _PiperWorkerClient:
             "speed": speed,
             "variation": variation,
             "output_path": str(output_path),
+            # Word boundaries, for voices exported with phoneme alignments.
+            "alignments": True,
         }
         if noise_scales is not None:
             request["noise_scale"], request["noise_w_scale"] = noise_scales

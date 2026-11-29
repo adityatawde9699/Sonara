@@ -208,6 +208,28 @@ async function main() {
     await click("button[aria-label='Listen from paragraph 2']");
     await waitFor("the second passage to be highlighted", async () =>
       (await run(`return document.querySelector("mark.reader-spoken")?.textContent ?? ""`)).startsWith("The library reopened"));
+
+    step("highlighting the spoken word as the passage plays");
+    // Stock Piper voices report no word alignments, so the times are estimated.
+    const seen = [];
+    await waitFor("the spoken word to move on", async () => {
+      const word = await run(`return document.querySelector("mark.reader-spoken .reader-word")?.textContent ?? ""`);
+      if (word && word !== seen.at(-1)) seen.push(word);
+      return seen.length >= 3;
+    }).catch(async (error) => {
+      const state = await run(`const audio = document.querySelector("audio");
+        return { time: audio?.currentTime, paused: audio?.paused, mark: document.querySelector("mark.reader-spoken")?.outerHTML,
+          toggle: Boolean([...document.querySelectorAll("button")].find((b) => b.textContent === "Highlight words")) };`);
+      throw new Error(`${error.message}; seen ${JSON.stringify(seen)}; ${JSON.stringify(state)}`);
+    });
+    const passage = "The library reopened this file, and Piper read it aloud on this device.".split(" ");
+    if (!seen.every((word) => passage.includes(word))) {
+      throw new Error(`highlighted words outside the passage: ${JSON.stringify(seen)}`);
+    }
+    if (passage.indexOf(seen[0]) >= passage.indexOf(seen.at(-1))) {
+      throw new Error(`the highlight did not move forward: ${JSON.stringify(seen)}`);
+    }
+    console.log(`  words in order: ${seen.join(" → ")}`);
     await click("button[title='Home']");
 
     step("checking the library recorded the finished document");

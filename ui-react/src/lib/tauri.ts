@@ -1,3 +1,4 @@
+import type { WordTiming } from "./readAlong";
 /**
  * Type-safe bindings for Sonara's Tauri backend commands and events.
  * These types mirror the Rust structs in src-tauri/src/lib.rs.
@@ -43,6 +44,10 @@ export interface FrontendChunk {
   source?: SourceSpan | null;
   /** The narration unit spoken; absent for sessions from Sonara 1.x. */
   unitId?: string | null;
+  /** Word timings for read-along; empty for sessions prepared before 2.1. */
+  words?: WordTiming[];
+  /** "engine" when the voice reported word times, else "estimate". */
+  wordTiming?: "engine" | "estimate" | null;
 }
 
 export interface ReaderBlock {

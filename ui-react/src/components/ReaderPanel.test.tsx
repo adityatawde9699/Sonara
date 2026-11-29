@@ -82,6 +82,34 @@ describe("ReaderPanel read-along", () => {
     expect(screen.getByText("Section 2 of 2")).toBeInTheDocument();
   });
 
+  it("highlights the word being spoken and can turn it off", async () => {
+    const timed: FrontendChunk[] = chunks.map((chunk, index) => index === 2
+      ? { ...chunk, words: [[21, 27, 0.1, 0.5], [28, 36, 0.6, 1.0], [37, 39, 1.1, 1.3]], wordTiming: "estimate" }
+      : chunk);
+    let time = 0.7;
+    const { rerender } = render(<ReaderPanel sourceName="r.pdf" sourceSha256="h" chunks={timed} activeChunk={2} getPassageTime={() => time} position={0.7} />);
+    expect(await screen.findByTestId("spoken-word")).toHaveTextContent("sentence");
+    expect(screen.getByTestId("spoken-word").closest("mark")).toHaveTextContent("Second sentence is spoken now.");
+
+    time = 1.2;
+    rerender(<ReaderPanel sourceName="r.pdf" sourceSha256="h" chunks={timed} activeChunk={2} getPassageTime={() => time} position={1.2} />);
+    await waitFor(() => expect(screen.getByTestId("spoken-word")).toHaveTextContent("is"));
+
+    const toggle = screen.getByRole("button", { name: "Highlight words" });
+    expect(toggle).toHaveAttribute("title", "Word timing is estimated for this voice.");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => expect(screen.queryByTestId("spoken-word")).not.toBeInTheDocument());
+    expect(screen.getByText("Second sentence is spoken now.", { selector: "mark" })).toBeInTheDocument();
+    window.localStorage.removeItem("sonara.reader.highlightWords");
+  });
+
+  it("offers no word toggle for sessions without word timings", async () => {
+    render(<ReaderPanel sourceName="r.pdf" sourceSha256="h" chunks={chunks} activeChunk={0} />);
+    await screen.findByText("Block 1.", { selector: "mark" });
+    expect(screen.queryByRole("button", { name: "Highlight words" })).not.toBeInTheDocument();
+  });
+
   it("stops following after a manual page turn until re-enabled", async () => {
     const { rerender } = render(<ReaderPanel sourceName="r.pdf" sourceSha256="h" chunks={chunks} activeChunk={0} />);
     await screen.findByText("Block 1.", { selector: "mark" });

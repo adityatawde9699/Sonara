@@ -294,6 +294,8 @@ mod tests {
                     pause_after_ms: 0,
                     source: None,
                     unit_id: None,
+                    words: Vec::new(),
+                    word_timing: None,
                 })
                 .collect(),
             dir: PathBuf::new(),

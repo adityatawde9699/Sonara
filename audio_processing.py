@@ -69,20 +69,26 @@ def _dbfs(value: float) -> float:
     return 20.0 * float(np.log10(max(value, 1e-12)))
 
 
-def trim_silence(samples: np.ndarray, sample_rate: int, settings: FinishSettings = DEFAULT_FINISH) -> np.ndarray:
-    """Remove edge silence beyond the configured pads; keep a silent chunk unchanged."""
+def trim_bounds(samples: np.ndarray, sample_rate: int, settings: FinishSettings = DEFAULT_FINISH) -> tuple[int, int]:
+    """The (start, end) sample range ``trim_silence`` keeps."""
     if len(samples) == 0:
-        return samples
+        return 0, 0
     rms = _frame_rms(samples, sample_rate)
     loudest = float(rms.max())
     if _dbfs(loudest) <= settings.trim_floor_dbfs:
-        return samples
+        return 0, len(samples)
     threshold = max(loudest * 10 ** (-settings.trim_below_peak_db / 20), 10 ** (settings.trim_floor_dbfs / 20))
     active = np.nonzero(rms > threshold)[0]
     size = max(1, sample_rate * _FRAME_MS // 1000)
     start = max(0, int(active[0]) * size - sample_rate * settings.lead_pad_ms // 1000)
     end = min(len(samples), (int(active[-1]) + 1) * size + sample_rate * settings.trail_pad_ms // 1000)
-    return samples[start:end]
+    return start, end
+
+
+def trim_silence(samples: np.ndarray, sample_rate: int, settings: FinishSettings = DEFAULT_FINISH) -> np.ndarray:
+    """Remove edge silence beyond the configured pads; keep a silent chunk unchanged."""
+    start, end = trim_bounds(samples, sample_rate, settings)
+    return samples if (start, end) == (0, len(samples)) else samples[start:end]
 
 
 def speech_level_dbfs(samples: np.ndarray, sample_rate: int) -> float | None:
@@ -143,12 +149,19 @@ def finish_samples(samples: np.ndarray, sample_rate: int, settings: FinishSettin
 
 def finish_wav(path: Path, settings: FinishSettings = DEFAULT_FINISH) -> float:
     """Finish a mono 16-bit WAV in place (atomically); returns the applied gain in dB."""
+    return finish_wav_trimmed(path, settings)[0]
+
+
+def finish_wav_trimmed(path: Path, settings: FinishSettings = DEFAULT_FINISH) -> tuple[float, int]:
+    """Like ``finish_wav``; also returns how many leading samples were trimmed."""
     with wave.open(str(path), "rb") as source:
         if source.getnchannels() != 1 or source.getsampwidth() != 2:
             raise ValueError("Audio finishing supports mono 16-bit PCM only.")
         sample_rate = source.getframerate()
         pcm = source.readframes(source.getnframes())
-    finished, gain_db = finish_samples(pcm16_to_float(pcm), sample_rate, settings)
+    samples = pcm16_to_float(pcm)
+    lead = trim_bounds(samples, sample_rate, settings)[0]
+    finished, gain_db = finish_samples(samples, sample_rate, settings)
     descriptor, temporary = tempfile.mkstemp(prefix=".finish-", suffix=".wav", dir=path.parent)
     os.close(descriptor)
     try:
@@ -161,4 +174,4 @@ def finish_wav(path: Path, settings: FinishSettings = DEFAULT_FINISH) -> float:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
-    return gain_db
+    return gain_db, lead

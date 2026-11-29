@@ -1065,6 +1065,14 @@ kbd { font-family: var(--font-mono); }
   transition: background-color var(--enter) var(--ease);
 }
 
+/* The word being spoken, inside the spoken passage. */
+.reader-word {
+  border-radius: 2px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
 .reader-play-from {
   position: absolute;
   top: 0.45em;

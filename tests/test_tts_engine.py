@@ -202,6 +202,43 @@ class SynthesisStreamTests(unittest.TestCase):
             self.assertEqual(engine.calls[-1][1], 1.2)
             self.assertGreaterEqual(len(list(cache.glob("*.wav"))), 2)
 
+    def test_engine_word_times_survive_finishing_and_the_cache(self):
+        class WordEngine(FakeEngine):
+            def synthesize_to_wav(self, text, speed, output_path, cancel_event, timeout_seconds):
+                self.calls.append((text, speed))
+                # 0.5 s of silence, then 1 s of tone: finishing trims the
+                # lead, so the word times move back with it.
+                tone = 0.3 * np.sin(2 * np.pi * 220 * np.arange(22050) / 22050)
+                audio = np.concatenate([np.zeros(11025), tone])
+                with wave.open(str(output_path), "wb") as output:
+                    output.setnchannels(1)
+                    output.setsampwidth(2)
+                    output.setframerate(22050)
+                    output.writeframes((audio * 32767).astype("<i2").tobytes())
+                tts_engine.write_word_sidecar(output_path, [[11025, 22050], [22050, 33075]])
+                return FORMAT
+
+        plan = make_plan("Two words.")
+        engine = WordEngine()
+        with tempfile.TemporaryDirectory() as temp:
+            cache = Path(temp)
+            first = read_all(SynthesisStream(engine, plan, cache_dir=cache))
+            (start, _), (second_start, end) = first[0].word_times
+            # Finishing keeps a 15 ms lead pad before the speech.
+            self.assertAlmostEqual(start, 0.015, delta=0.011)
+            self.assertAlmostEqual(second_start - start, 0.5, places=3)
+            self.assertLessEqual(end, first[0].duration_seconds + 0.001)
+            self.assertEqual(len(list(cache.glob("*.words.json"))), 1)
+            again = read_all(SynthesisStream(engine, plan, cache_dir=cache))
+            self.assertTrue(again[0].cached)
+            self.assertEqual(again[0].word_times, first[0].word_times)
+            self.assertEqual(tts_engine.prune_audio_cache(cache, 1), (1, 0))
+            self.assertEqual(list(cache.glob("*.words.json")), [])
+
+    def test_chunks_without_engine_word_times_have_none(self):
+        chunks = read_all(SynthesisStream(FakeEngine(), make_plan("One sentence.")))
+        self.assertIsNone(chunks[0].word_times)
+
     def test_cache_is_pruned_at_start_and_end_not_after_every_chunk(self):
         text = "\n\n".join(f"Paragraph number {index}." for index in range(12))
         with tempfile.TemporaryDirectory() as temp, \

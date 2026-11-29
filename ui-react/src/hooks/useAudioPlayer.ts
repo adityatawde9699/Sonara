@@ -677,9 +677,14 @@ export function useAudioPlayer() {
     }
   }, [isExpectedAudioSource, updatePlayerState]);
 
+  // Seconds into the passage playing, for word highlighting; sampled more
+  // often than time updates arrive.
+  const passageTime = useCallback(() => audioRef.current?.currentTime ?? 0, []);
+
   return {
     playerState,
     audioRef,
+    passageTime,
     attachAudio,
     openSession,
     appendChunks,

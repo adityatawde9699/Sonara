@@ -377,6 +377,7 @@ export function useSonara() {
     playerState: player.playerState,
     tauriReady,
     audioRef: player.audioRef,
+    passageTime: player.passageTime,
     attachAudio: player.attachAudio,
     chunkStarts,
     recentDocs,
