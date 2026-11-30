@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 from contextlib import redirect_stderr
 from dataclasses import replace
 from io import StringIO
@@ -276,15 +277,22 @@ class ManifestContractTests(unittest.TestCase):
         plan = make_plan("One.\n\nTwo.\n\nThree.", separate_paragraphs=True)
         written: list[dict] = []
         real_write = sonara._write_json_atomic
+        real_append = sonara._append_json_line
 
         def record(path, value):
             if path.name == "audio_chunks.json":
                 written.append(value)
             real_write(path, value)
 
+        def follow(handle, value):
+            real_append(handle, value)
+            # What a reader of the log sees at this moment.
+            written.append([json.loads(line) for line in Path(handle.name).read_text().splitlines()])
+
         with (
             patch.object(sonara, "PiperEngine", return_value=ClosableEngine()),
             patch.object(sonara, "_write_json_atomic", side_effect=record),
+            patch.object(sonara, "_append_json_line", side_effect=follow),
         ):
             manifest = sonara._synthesize_plan(
                 plan, "en_US-test-medium", root, root / "speech.wav", page_count=3, **kwargs
@@ -296,14 +304,20 @@ class ManifestContractTests(unittest.TestCase):
             root = Path(temp)
             plan, manifest, written = self._run(root, cache_dir=root / "cache", write_combined=False)
             total = len(plan.units)
-            self.assertEqual(len(written), total + 1)
-            for index, progressive in enumerate(written[:-1], start=1):
-                self.assertEqual(progressive["schema_version"], 2)
-                self.assertFalse(progressive["complete"])
-                self.assertEqual(progressive["completed_units"], index)
-                self.assertEqual(progressive["total_units"], total)
-                self.assertEqual(len(progressive["chunks"]), index)
+            # The header, one line per passage, then the manifest once.
+            self.assertEqual(len(written), total + 2)
+            header = written[0][0]
+            self.assertEqual(header["schema_version"], 2)
+            self.assertFalse(header["complete"])
+            self.assertEqual(header["total_units"], total)
+            self.assertNotIn("chunks", header)
+            for ready, log in enumerate(written[1:-1], start=1):
+                self.assertEqual(len(log), ready + 1)
+                self.assertEqual(log[-1]["sequence"], ready - 1)
+                self.assertTrue((root / log[-1]["audio_file"]).is_file())
             self.assertEqual(manifest, written[-1])
+            self.assertEqual(manifest["chunks"], written[-2][1:])
+            self.assertFalse((root / sonara.PROGRESS_LOG).exists())
             self.assertTrue(manifest["complete"])
             self.assertEqual(manifest["completed_units"], total)
             self.assertEqual(manifest["page_count"], 3)

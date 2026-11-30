@@ -1,6 +1,7 @@
 import { type FC, useState, useEffect } from "react";
 import { ApiKeyField } from "./ApiKeyField";
 import { StorageSection } from "./StorageSection";
+import { MemorySection } from "./MemorySection";
 import { DesktopSection } from "./DesktopSection";
 import { LlamaServerPanel } from "./LlamaServerPanel";
 import { useModalDialog } from "../hooks/useModalDialog";
@@ -321,6 +322,8 @@ export const SettingsModal: FC<Props> = ({
             </select>
           </div>
         </div>
+
+        <MemorySection />
 
         {/* AI Assistant */}
         <div className="settings-section">

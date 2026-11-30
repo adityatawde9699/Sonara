@@ -726,6 +726,16 @@ kbd { font-family: var(--font-mono); }
   to { transform: translateX(320%); }
 }
 
+.progress-track span.is-determinate {
+  width: 100%;
+  animation: none;
+  transform-origin: left;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-track span { animation: none; }
+}
+
 .synthesis-row {
   display: flex;
   align-items: center;

@@ -87,4 +87,23 @@ describe("DocumentCard component", () => {
     expect(errorMsg).toBeInTheDocument();
     expect(errorMsg).toHaveClass("error");
   });
+  it("fills the bar with the passages ready once the run reports them", () => {
+    const props = {
+      phase: "synthesizing" as const,
+      documentName: "book.md",
+      statusText: "Preparing",
+      errorText: "",
+      disabled: false,
+      onChoose: vi.fn(),
+      onStartSynthesis: vi.fn(),
+      onCancelSynthesis: vi.fn(),
+    };
+    const { container, rerender } = render(<DocumentCard {...props} />);
+    const bar = () => container.querySelector(".progress-track span") as HTMLElement;
+    // Before the first passage nothing is known: the sliding bar.
+    expect(bar()).not.toHaveClass("is-determinate");
+    rerender(<DocumentCard {...props} phase="streaming" progress={{ ready: 30, total: 120 }} />);
+    expect(bar()).toHaveClass("is-determinate");
+    expect(bar().style.transform).toBe("scaleX(0.25)");
+  });
 });

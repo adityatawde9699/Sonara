@@ -73,6 +73,68 @@ SONARA_E2E_LLAMA_GGUF=/path/to/model.gguf .venv/bin/python packaging/measure_res
 
 The earlier reports below predate 2.0 and measured single passages; their figures are not comparable with these.
 
+## Desktop performance (2026-12-01)
+
+Measured for the desktop work in [DESKTOP_INTEGRATION.md](DESKTOP_INTEGRATION.md), on the host above (GNOME 50, Wayland, WebKitGTK 2.52), with a debug build of the app unless stated. The large document is generated Markdown: 111,813 words, 3,000 paragraphs under 121 headings, 3,121 passages with Piper. Scripts drive the app through `tauri-driver` and read `/proc`; they are not part of the test suite.
+
+### Reading view on a long document
+
+| Action | Time |
+|---|---|
+| `get_reader_document` (3,121 blocks, 1.1 MB of JSON) | 138 ms |
+| Open the reading view, to the second painted frame | 46 ms |
+| Open Contents (121 entries) | 33 ms |
+| Each keystroke of a search | 26–38 ms |
+| Turn a page | 18–34 ms |
+| Alt+↓ to the next heading | 30–89 ms |
+| Frames while playing with the reader following, 20 s | median 14 ms, 99th percentile 24 ms, none over 50 ms |
+
+The reader shows one page of 28 blocks (93 elements), so the length of the document does not reach the page. Nothing here was changed.
+
+**Memory.** Opening and closing the reader 24 times left the web process at the same size (318 MB). Drawing 384 original PDF pages over 64 open/close cycles moved it between 328 and 603 MB as the garbage collector ran, with no upward trend; the app process stayed at about 268 MB (the last eight pages are kept).
+
+### Following a long synthesis
+
+Before this change the worker rewrote `audio_chunks.json` after every passage and the app re-read and re-parsed all of it every 150 ms. Both grow with the passages done, so the cost of the whole run grows with the square of the document:
+
+| For the 3,121-passage book | Before | After |
+|---|---|---|
+| Written by the worker for progress | 17.1 GB (82 s of writing; 10.9 MB the last time) | 4 MB, one line per passage |
+| App's work per poll at the end | 16 ms release, 82 ms debug, re-parsing 4–11 MB | the new lines only |
+| Session copies per update | two of the whole session | none (extended in place) |
+
+The worker now appends each passage to `audio_chunks.progress.jsonl` and writes the manifest once, at the end; the manifest itself is unchanged.
+
+**The progress bar.** During synthesis the app's main thread used about 20 % of a core, against 0 % idle. Turning off CSS animations dropped it to 1 %: the endless sliding bar kept the window compositing. It now fills with the passages ready (6 % of a core during synthesis, from the progress events), and slides only until the first passage.
+
+**Playback** costs 2.5 % of a core in the app and 3.6 % in the web process; with the reader following, 5–10 % in the app.
+
+### Speech worker memory
+
+300 Piper passages of 4 to 45 words, `en_US-ryan-medium`, two runs each:
+
+| ONNX Runtime session | Resident memory after 75 / 150 / 225 / 300 passages | Speed |
+|---|---|---|
+| Default (as Piper loads it) | 640 / 724 / 834 / 845 MiB, still growing | 42–46× real time |
+| Memory pattern off | 584 / 592 / 593 / 593 MiB | 41–42× |
+| CPU arena off | about 260 MiB | 35–36× (15 % slower) |
+
+The memory pattern keeps a plan for every input shape, and every passage has a different length. Sonara's Piper worker now loads the voice with it off: same speed, and memory stops growing (in the app, 550 → 1,072 MiB over 90 s before, 550 → 590 MiB after). Turning off the arena saves another 330 MiB at 15 % of the speed; it is not used, as it would cost the low-end setup its margin. Kokoro was not measured (kokoro-onnx is not installed on this host) and is unchanged.
+
+### Language model memory
+
+`llama-server` on the CPU (`-ngl 0`), resident memory after loading and answering once:
+
+| Model (Q4_K_M) | File | 2,048 tokens | 4,096 tokens | 8,192 tokens |
+|---|---|---|---|---|
+| Llama 3.2 1B | 770 MiB | 1,332 MiB | 1,418 MiB | 1,546 MiB |
+| Llama 3.2 3B | 1,925 MiB | 3,524 MiB | 3,748 MiB | 4,196 MiB |
+| Qwen3 8B | 4,794 MiB | 8,265 MiB | 8,608 MiB | 9,179 MiB |
+
+That is 1.7–1.8 times the file, plus the f16 KV cache for the context (layers × KV heads × key and value size × 2 bytes, read from the GGUF header: 32, 112 and 144 KiB a token). `src-tauri/src/memory.rs` estimates 1.75 × file + KV cache: 1.4, 3.7 and 8.8 GB at 4,096 tokens, against 1.38, 3.66 and 8.41 GiB measured. While speech is being prepared, Sonara does not start `llama-server` or load an embedded model whose estimate exceeds `MemAvailable`. With GPU offload (the embedded llama-cpp-python build here has it) less system memory is needed: the 3B model took 859 MiB of system memory, so the estimate is a worst case.
+
+TTS prefetch holds paths to passages already on disk, not audio, so reducing it would not release memory.
+
 ## Reproducible baseline run (2026-10-29)
 
 This workspace was measured on Linux x86_64, kernel 7.0.0-31-generic, Python 3.14.4, Piper 1.8.0, and ONNX Runtime 1.31.0. The host reports 16 logical CPUs and 22 GiB RAM (15 GiB available during the snapshot). ORT reports `CPUExecutionProvider` and `AzureExecutionProvider`; no GPU device or provider was available. Models: Piper `en_US-john-medium.onnx` (Float32, 22,050 Hz) and Kokoro `kokoro-v1.0.onnx` / `voices-v1.0.bin`.

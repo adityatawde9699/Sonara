@@ -544,6 +544,20 @@ export async function storageUsage(): Promise<StorageUsage> {
   return invoke<StorageUsage>("storage_usage");
 }
 
+export type MemoryRole = "app" | "window" | "speech" | "voice" | "assistant" | "llama-server" | "other";
+
+export interface MemoryUsage {
+  /** What the system can give new work; null where Sonara cannot tell. */
+  availableBytes: number | null;
+  totalBytes: number | null;
+  /** Resident memory of Sonara's own processes, by role. */
+  roles: { role: MemoryRole; bytes: number; processes: number }[];
+}
+
+export async function memoryUsage(): Promise<MemoryUsage> {
+  return invoke<MemoryUsage>("memory_usage");
+}
+
 export type CacheKind = "audio" | "embeddings" | "legacy-embeddings";
 
 /**

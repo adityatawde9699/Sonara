@@ -13,6 +13,7 @@ mod desktop;
 mod library;
 mod llm_rpc;
 mod llm_server;
+mod memory;
 mod migrate;
 mod models;
 mod pdf_pages;
@@ -853,6 +854,17 @@ fn prepare_llm_config(
     if config.api_key.as_deref().is_none_or(str::is_empty) {
         config.api_key = state.api_keys.get(&config.provider);
     }
+    // The worker alone knows whether the embedded model is loaded; it uses
+    // this refusal only if it would have to load the model now.
+    if config.provider == "embedded_llama_cpp" && synthesis_running(state) {
+        if let Some(path) = config.model_path.as_deref().filter(|path| !path.is_empty()) {
+            let context = config.context_size.unwrap_or(memory::DEFAULT_CONTEXT);
+            config.load_refusal = memory::refusal_while_synthesizing(
+                &[(Path::new(path), context)],
+                "loading this model",
+            );
+        }
+    }
     if config.provider == "llama_cpp" && config.managed_server == Some(true) {
         let status = state.llama_servers.status();
         let Some(endpoint) = status.endpoint else {
@@ -867,6 +879,14 @@ fn prepare_llm_config(
         config.embedding_endpoint = status.embedding_endpoint;
     }
     Ok(config)
+}
+
+/// Memory used by Sonara's processes, by role, and the memory free.
+#[tauri::command]
+async fn memory_usage() -> Result<memory::MemoryUsage, String> {
+    tauri::async_runtime::spawn_blocking(memory::usage)
+        .await
+        .map_err(|error| format!("Could not read memory use: {error}"))
 }
 
 #[tauri::command]
@@ -910,12 +930,25 @@ fn llama_server_start(
     let executable = llm_server::find_executable(&app_data_dir(&app)?).ok_or_else(|| {
         "llama-server was not found on PATH. Choose the program in Settings.".to_owned()
     })?;
+    let model = PathBuf::from(model);
+    let embedding_model = embedding_model
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    if synthesis_running(&state) {
+        let context = context_size.unwrap_or(memory::DEFAULT_CONTEXT);
+        let mut models = vec![(model.as_path(), context)];
+        if let Some(embedding) = &embedding_model {
+            models.push((embedding.as_path(), context));
+        }
+        if let Some(refusal) = memory::refusal_while_synthesizing(&models, "starting llama-server")
+        {
+            return Err(refusal);
+        }
+    }
     state.llama_servers.start(llm_server::StartRequest {
         executable,
-        model: PathBuf::from(model),
-        embedding_model: embedding_model
-            .filter(|path| !path.trim().is_empty())
-            .map(PathBuf::from),
+        model,
+        embedding_model,
         context_size,
         threads,
     })
@@ -1128,8 +1161,7 @@ fn monitor_worker(
         log_path,
     } = paths;
     let audio_base_url = app.state::<AudioServer>().base_url.clone();
-    let mut published: Option<ReaderSession> = None;
-    let mut last_reported_chunks = 0;
+    let mut progress = session::ProgressReader::default();
 
     let exit_status = loop {
         if !cancelled.load(Ordering::SeqCst) {
@@ -1139,8 +1171,7 @@ fn monitor_worker(
                 &document_path,
                 &output_dir,
                 &audio_base_url,
-                &mut published,
-                &mut last_reported_chunks,
+                &mut progress,
             );
         }
 
@@ -1236,45 +1267,61 @@ fn publish_new_passages(
     document_path: &Path,
     output_dir: &Path,
     audio_base_url: &str,
-    published: &mut Option<ReaderSession>,
-    last_reported: &mut usize,
+    progress: &mut session::ProgressReader,
 ) {
-    // The manifest is rewritten after each passage; until the first one it
-    // does not exist, and a read that fails is retried on the next poll.
-    let Ok(Some(update)) =
-        session::refresh_partial_session(output_dir, document_path, published.as_ref())
-    else {
+    // Until the worker has written its first line there is nothing to read,
+    // and a line that cannot be read yet is retried on the next poll.
+    let Ok(Some(batch)) = progress.poll(output_dir, document_path) else {
         return;
     };
-    let completed = update.session.chunks.len();
-    if completed <= *last_reported {
+    let Some(header) = progress.header() else {
         return;
-    }
-    let first_event = published.is_none();
-    let new_chunks = update.session.chunks[update.first_new..]
-        .iter()
-        .map(session::FrontendChunk::from_chunk)
-        .collect();
-    let total = update.progress.total.max(completed);
-    if let Ok(mut streaming) = app.state::<AppState>().inner().streaming.lock() {
+    };
+    let completed = batch.progress.completed;
+    let total = batch.progress.total;
+    let first_event = batch.first_new == 0;
+    let Ok(mut streaming) = app.state::<AppState>().inner().streaming.lock() else {
+        return;
+    };
+    // The first event carries the session; later ones only the new passages,
+    // and the streaming session is extended in place rather than copied.
+    let (session, new_chunks) = if first_event {
+        let mut session = header.clone();
+        session.chunks = batch.chunks;
+        let event_session = FrontendSession::from_session(&session, audio_base_url);
         *streaming = Some(StreamingSession {
             job_id: job_id.to_owned(),
             total_chunks: total,
-            session: update.session.clone(),
+            session,
         });
-    }
+        (Some(event_session), Vec::new())
+    } else {
+        let new_chunks = batch
+            .chunks
+            .iter()
+            .map(session::FrontendChunk::from_chunk)
+            .collect();
+        if let Some(run) = streaming.as_mut().filter(|run| run.job_id == job_id) {
+            run.total_chunks = total;
+            run.session.chunks.extend(batch.chunks);
+        }
+        (None, new_chunks)
+    };
+    drop(streaming);
     let event = SynthesisProgress {
         job_id: job_id.to_owned(),
         completed_chunks: completed,
         total_chunks: total,
-        first_chunk: if first_event { 0 } else { update.first_new },
-        new_chunks: if first_event { Vec::new() } else { new_chunks },
-        session: first_event
-            .then(|| FrontendSession::from_session(&update.session, audio_base_url)),
+        first_chunk: batch.first_new,
+        new_chunks,
+        session,
     };
-    *last_reported = completed;
-    *published = Some(update.session);
     let _ = app.emit("synthesis-progress", event);
+}
+
+/// A speech job is running.
+fn synthesis_running(state: &AppState) -> bool {
+    state.active.lock().is_ok_and(|job| job.is_some())
 }
 
 fn clear_streaming(app: &AppHandle, job_id: &str) {
@@ -1489,6 +1536,7 @@ pub fn run() {
             llama_server_start,
             llama_server_stop,
             storage_usage,
+            memory_usage,
             clear_cache,
             llm_set_api_key,
             llm_api_key_status,

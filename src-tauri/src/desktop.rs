@@ -313,6 +313,7 @@ pub(crate) struct Desktop {
     shut_down: AtomicBool,
 }
 
+#[derive(Clone)]
 struct TrayHandles {
     // Keeps the icon alive.
     _icon: TrayIcon,
@@ -683,10 +684,15 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
 /// playback.
 pub(crate) fn refresh_tray(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
-    let Ok(tray) = desktop.tray.lock() else {
+    if desktop.is_shutting_down() {
         return;
-    };
-    let Some(tray) = tray.as_ref() else {
+    }
+    // Copy the handles and let go of the lock first: changing a menu item
+    // or asking whether the window is shown waits for the main thread, and
+    // the main thread takes this lock to remove the tray when Sonara quits.
+    // Holding it across those calls deadlocked a SIGTERM that arrived as a
+    // speech job ended.
+    let Some(tray) = desktop.tray.lock().ok().and_then(|tray| tray.clone()) else {
         return;
     };
     let title = crate::listening_session(app.state::<AppState>().inner())

@@ -6,6 +6,8 @@ interface Props {
   phase: AppPhase;
   documentName: string;
   statusText: string;
+  /** Passages ready of those planned; until known, the bar is indeterminate. */
+  progress?: { ready: number; total: number } | null;
   errorText: string;
   disabled: boolean;
   selectedVoiceName?: string;
@@ -22,6 +24,7 @@ export const DocumentCard: FC<Props> = ({
   phase,
   documentName,
   statusText,
+  progress = null,
   errorText,
   disabled,
   selectedVoiceName,
@@ -112,8 +115,18 @@ export const DocumentCard: FC<Props> = ({
 
       {isSynthesizing && (
         <div className="synthesis-area">
+          {/* A bar that fills with the passages ready. The sliding bar is only for
+              the first seconds: animating it for a whole document kept the
+              window repainting, about a fifth of a core (docs/BENCHMARKS.md). */}
           <div className="progress-track" aria-hidden="true">
-            <span />
+            {progress && progress.total > 0 ? (
+              <span
+                className="is-determinate"
+                style={{ transform: `scaleX(${Math.min(1, progress.ready / progress.total)})` }}
+              />
+            ) : (
+              <span />
+            )}
           </div>
           <div className="synthesis-row">
             <span id="synthesis-status">{statusText}</span>

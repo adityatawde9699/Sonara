@@ -320,6 +320,7 @@ export default function App() {
                   phase={sonara.phase}
                   documentName={sonara.documentName}
                   statusText={sonara.statusText}
+                  progress={sonara.synthesisProgress}
                   errorText={sonara.errorText}
                   disabled={!sonara.tauriReady}
                   selectedVoiceName={sonara.selectedVoiceName}

@@ -130,3 +130,18 @@ class PiperSentencePauseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+MODEL = Path(__file__).resolve().parents[1] / "models" / "piper" / "en_US-ryan-medium.onnx"
+
+
+@unittest.skipUnless(MODEL.is_file(), "the bundled Piper voice is not downloaded")
+class VoiceLoadingTests(unittest.TestCase):
+    def test_the_voice_is_loaded_without_the_memory_pattern(self):
+        from piper_worker import _load_voice
+
+        voice = _load_voice(MODEL, None)
+        self.assertFalse(voice.session.get_session_options().enable_mem_pattern)
+        self.assertEqual(voice.config.sample_rate, 22050)
+        audio = b"".join(chunk.audio_int16_bytes for chunk in voice.synthesize("A short test."))
+        self.assertGreater(len(audio), 22050 // 2)

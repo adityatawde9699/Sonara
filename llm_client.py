@@ -54,6 +54,10 @@ class LlmConfig:
     threads: int = 0
     batch_size: int = 512
     idle_timeout_seconds: int = 300
+    # Set by the desktop app while speech is being prepared: the reason not
+    # to load the embedded model now (src-tauri/src/memory.rs). A model that
+    # is already loaded is used as usual.
+    load_refusal: str = ""
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> LlmConfig:
@@ -87,6 +91,7 @@ class LlmConfig:
         threads = _bounded_int(data.get("threads", data.get("nThreads", 0)), 0, 0, 256)
         batch_size = _bounded_int(data.get("batchSize", data.get("batch_size", 512)), 512, 32, 8192)
         idle_timeout_seconds = _bounded_int(data.get("idleTimeoutSeconds", data.get("idle_timeout_seconds", 300)), 300, 0, 86400)
+        load_refusal = str(data.get("loadRefusal") or "")[:1000]
 
         return cls(
             provider=provider,
@@ -103,6 +108,7 @@ class LlmConfig:
             threads=threads,
             batch_size=batch_size,
             idle_timeout_seconds=idle_timeout_seconds,
+            load_refusal=load_refusal,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -314,6 +320,8 @@ class EmbeddedModelManager:
         signature = self._signature_for(config, path)
         if self._model is not None and self._signature != signature:
             self._unload_locked()
+        if self._model is None and config.load_refusal:
+            raise RuntimeError(config.load_refusal)
         if self._model is None:
             self._state = "LOADING"
             self._last_error = ""

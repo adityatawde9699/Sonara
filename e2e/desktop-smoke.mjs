@@ -254,7 +254,8 @@ async function main() {
     await run(`document.querySelector(".modal-backdrop")?.click(); return true;`);
     await click("button.rail-nav-item[title='Settings']");
     const storage = await waitFor("storage sizes", async () => {
-      const rows = await run(`return [...document.querySelectorAll(".storage-row")].map((row) => row.innerText.replace(/\\s+/g, " "))`);
+      // The Storage section's rows (the Memory section uses the same layout).
+      const rows = await run(`const title = [...document.querySelectorAll(".settings-section-title")].find((t) => t.textContent === "Storage"); return [...(title?.closest(".settings-section")?.querySelectorAll(".storage-row") ?? [])].map((row) => row.innerText.replace(/\\s+/g, " "))`);
       return rows.length === 3 && rows.every((row) => !row.includes("…")) ? rows : null;
     });
     // Synthesis filled the audio cache and the session.

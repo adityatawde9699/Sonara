@@ -447,6 +447,7 @@ describe("useSonara streaming playback", () => {
       tauri.onProgress!({ jobId: "job", completedChunks: 1, totalChunks: 3, firstChunk: 0, newChunks: [], session: partial(1) });
     });
     expect(hook.result.current.session?.sourceSha256).toBe(SHA);
+    expect(hook.result.current.synthesisProgress).toEqual({ ready: 1, total: 3 });
 
     await act(async () => {
       tauri.onFinished!({ jobId: "job", result: { Err: "Speech generation was cancelled." } });

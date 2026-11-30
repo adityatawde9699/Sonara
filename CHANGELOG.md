@@ -17,9 +17,14 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - F11 toggles full screen.
 - The reading view shows headings, lists, quotes and tables as such, and has a Contents outline (Alt+↓ and Alt+↑ move between headings).
 - PDFs are read page by page, with a Go to page box, and can be shown as the original pages, drawn on this device, with the passage being read outlined. Click a paragraph on the page to listen from it.
+- Settings → Memory shows what Sonara and the programs it started hold in memory, and how much is free (Linux).
+- While speech is being prepared, Sonara does not start llama-server or load an embedded model that would not fit in the free memory, and says how much it needs (Linux).
 
 ### Changed
 
+- Preparing a long document costs the same per passage at the end as at the start: progress is appended to a log instead of rewriting the whole manifest after each passage (17 GB of writes for a 3,000-passage book before).
+- The Piper voice worker no longer grows while it works (about 590 MiB, against 850 MiB and rising after 300 passages).
+- The progress bar fills with the passages ready instead of sliding for the whole run, which kept a fifth of a core busy redrawing the window.
 - Word highlighting with estimated timing (the stock Piper voices and Kokoro) is off until you turn it on, and the button says the timing is estimated. Voices that report word timing still highlight words by default.
 
 ### Fixed
@@ -31,6 +36,7 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - If Sonara closes while preparing speech, the next launch offers the document again, reusing the passages already made and keeping your place.
 - Retrying a passage after an error continues from where it stopped.
 - A document opened from the file manager while a previous session is restored is no longer replaced by that session.
+- Quitting (or SIGTERM) just as a speech job ended could hang Sonara: updating the tray held a lock the quit was waiting for.
 
 ## v2.1.0 - 2026-11-29
 

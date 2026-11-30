@@ -366,58 +366,69 @@ fn manifest_chunks(
         .get("chunks")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "The audio manifest contains no playable chunks.".to_owned())?;
-    let mut chunks = Vec::with_capacity(chunk_values.len().saturating_sub(start));
-    for (index, value) in chunk_values.iter().enumerate().skip(start) {
-        let audio_file = value
-            .get("audio_file")
-            .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| format!("Audio passage {} has no audio file.", index + 1))?;
-        let relative = Path::new(audio_file);
-        if !is_safe_relative_audio_path(relative) {
-            return Err(format!(
-                "Audio passage {} has an unsafe local path.",
-                index + 1
-            ));
-        }
-        let canonical_file = output_dir
-            .join(relative)
-            .canonicalize()
-            .map_err(|error| format!("Audio passage {} is unavailable: {error}", index + 1))?;
-        if !canonical_file.starts_with(canonical_output) || !canonical_file.is_file() {
-            return Err(format!(
-                "Audio passage {} is outside Sonara's output directory.",
-                index + 1
-            ));
-        }
-        let duration_seconds = value
-            .get("duration_seconds")
-            .and_then(serde_json::Value::as_f64)
-            .filter(|duration| duration.is_finite() && *duration > 0.0)
-            .ok_or_else(|| format!("Audio passage {} has an invalid duration.", index + 1))?;
-        let source = SourceSpan::from_manifest(value);
-        let words = words_from_manifest(value, source.as_ref(), duration_seconds);
-        chunks.push(ReaderChunk {
-            audio_file: canonical_file.to_string_lossy().into_owned(),
-            duration_seconds,
-            pause_after_ms: value
-                .get("pause_after_ms")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0),
-            word_timing: (!words.is_empty())
-                .then(|| value.get("word_timing").and_then(serde_json::Value::as_str))
-                .flatten()
-                .filter(|kind| matches!(*kind, "engine" | "estimate"))
-                .map(str::to_owned),
-            words,
-            source,
-            unit_id: value
-                .get("unit_id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|unit| valid_unit_id(unit))
-                .map(str::to_owned),
-        });
+    chunk_values
+        .iter()
+        .enumerate()
+        .skip(start)
+        .map(|(index, value)| manifest_chunk(value, index, output_dir, canonical_output))
+        .collect()
+}
+
+/// One passage of a manifest or progress log; `index` is its position.
+fn manifest_chunk(
+    value: &serde_json::Value,
+    index: usize,
+    output_dir: &Path,
+    canonical_output: &Path,
+) -> Result<ReaderChunk, String> {
+    let audio_file = value
+        .get("audio_file")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("Audio passage {} has no audio file.", index + 1))?;
+    let relative = Path::new(audio_file);
+    if !is_safe_relative_audio_path(relative) {
+        return Err(format!(
+            "Audio passage {} has an unsafe local path.",
+            index + 1
+        ));
     }
-    Ok(chunks)
+    let canonical_file = output_dir
+        .join(relative)
+        .canonicalize()
+        .map_err(|error| format!("Audio passage {} is unavailable: {error}", index + 1))?;
+    if !canonical_file.starts_with(canonical_output) || !canonical_file.is_file() {
+        return Err(format!(
+            "Audio passage {} is outside Sonara's output directory.",
+            index + 1
+        ));
+    }
+    let duration_seconds = value
+        .get("duration_seconds")
+        .and_then(serde_json::Value::as_f64)
+        .filter(|duration| duration.is_finite() && *duration > 0.0)
+        .ok_or_else(|| format!("Audio passage {} has an invalid duration.", index + 1))?;
+    let source = SourceSpan::from_manifest(value);
+    let words = words_from_manifest(value, source.as_ref(), duration_seconds);
+    Ok(ReaderChunk {
+        audio_file: canonical_file.to_string_lossy().into_owned(),
+        duration_seconds,
+        pause_after_ms: value
+            .get("pause_after_ms")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        word_timing: (!words.is_empty())
+            .then(|| value.get("word_timing").and_then(serde_json::Value::as_str))
+            .flatten()
+            .filter(|kind| matches!(*kind, "engine" | "estimate"))
+            .map(str::to_owned),
+        words,
+        source,
+        unit_id: value
+            .get("unit_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|unit| valid_unit_id(unit))
+            .map(str::to_owned),
+    })
 }
 
 /// Build the session for a finished run from its `audio_chunks.json`, and
@@ -442,53 +453,128 @@ pub(crate) fn load_reader_session(
     Ok(session)
 }
 
-/// Passages that a running synthesis has added since `previous`.
+/// Written beside the manifest while synthesis runs (`PROGRESS_LOG` in
+/// sonara.py): a header line with the manifest's fields, then one line per
+/// finished passage. The manifest itself is written once, at the end.
+pub(crate) const PROGRESS_LOG: &str = "audio_chunks.progress.jsonl";
+
+/// Follows a running synthesis through its progress log. Each poll reads
+/// only the lines appended since the last one, so following a long document
+/// costs the same per passage at the end as at the start. (Re-reading the
+/// whole manifest every 150 ms took 16 ms a poll by the end of a
+/// 3,000-passage book, and grew with it.)
+#[derive(Debug, Default)]
+pub(crate) struct ProgressReader {
+    offset: u64,
+    header: Option<ReaderSession>,
+    total: usize,
+    completed: usize,
+}
+
+/// Passages a running synthesis has finished since the last poll.
 #[derive(Debug)]
-pub(crate) struct PartialUpdate {
-    pub(crate) session: ReaderSession,
-    /// Index of the first passage not in `previous`.
+pub(crate) struct NewPassages {
+    pub(crate) chunks: Vec<ReaderChunk>,
+    /// Index of the first of `chunks` in the document.
     pub(crate) first_new: usize,
     pub(crate) progress: ManifestProgress,
 }
 
-/// Read a run's manifest while it is being written and extend `previous`
-/// (the passages already published) with the ones that are new. Only the
-/// new passages are validated. `None` until the first passage exists.
-pub(crate) fn refresh_partial_session(
-    output_dir: &Path,
-    source_path: &Path,
-    previous: Option<&ReaderSession>,
-) -> Result<Option<PartialUpdate>, String> {
-    let manifest = read_manifest(output_dir)?;
-    let progress = manifest_progress(&manifest);
-    let mut session = match previous {
-        Some(previous) => {
-            let sha = manifest
-                .get("document_source_sha256")
-                .and_then(serde_json::Value::as_str);
-            if sha != Some(previous.source_sha256.as_str()) {
-                return Err("The audio manifest changed document while it was written.".to_owned());
-            }
-            previous.clone()
-        }
-        None => {
-            let canonical_output = output_dir
-                .canonicalize()
-                .map_err(|error| format!("Could not inspect generated audio: {error}"))?;
-            session_header(&manifest, source_path, canonical_output)?
-        }
-    };
-    let first_new = session.chunks.len();
-    let new_chunks = manifest_chunks(&manifest, output_dir, &session.dir.clone(), first_new)?;
-    if session.chunks.is_empty() && new_chunks.is_empty() {
-        return Ok(None);
+impl ProgressReader {
+    /// The session's metadata, with no passages, once the header is read.
+    pub(crate) fn header(&self) -> Option<&ReaderSession> {
+        self.header.as_ref()
     }
-    session.chunks.extend(new_chunks);
-    Ok(Some(PartialUpdate {
-        session,
-        first_new,
-        progress,
-    }))
+
+    /// The passages added since the last call; `None` when there are none
+    /// yet. Only whole lines are read: one being written is left for the
+    /// next poll, and so is a line that cannot be read yet.
+    pub(crate) fn poll(
+        &mut self,
+        output_dir: &Path,
+        source_path: &Path,
+    ) -> Result<Option<NewPassages>, String> {
+        use std::io::{Read, Seek, SeekFrom};
+        let read_error =
+            |error: std::io::Error| format!("Could not read synthesis progress: {error}");
+        let mut file = match File::open(output_dir.join(PROGRESS_LOG)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(read_error(error)),
+        };
+        let length = file.metadata().map_err(read_error)?.len();
+        if length < self.offset {
+            return Err(
+                "The synthesis progress log was replaced while it was followed.".to_owned(),
+            );
+        }
+        file.seek(SeekFrom::Start(self.offset))
+            .map_err(read_error)?;
+        let mut appended = Vec::new();
+        file.take(length - self.offset)
+            .read_to_end(&mut appended)
+            .map_err(read_error)?;
+
+        let first_new = self.completed;
+        let mut chunks = Vec::new();
+        let mut consumed = 0;
+        let mut failure = None;
+        while let Some(end) = appended[consumed..].iter().position(|byte| *byte == b'\n') {
+            let index = first_new + chunks.len();
+            match self.read_line(
+                &appended[consumed..consumed + end],
+                index,
+                output_dir,
+                source_path,
+            ) {
+                Ok(Some(chunk)) => chunks.push(chunk),
+                Ok(None) => {}
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+            consumed += end + 1;
+        }
+        self.offset += consumed as u64;
+        if chunks.is_empty() {
+            return failure.map_or(Ok(None), Err);
+        }
+        self.completed += chunks.len();
+        Ok(Some(NewPassages {
+            chunks,
+            first_new,
+            progress: ManifestProgress {
+                completed: self.completed,
+                total: self.total.max(self.completed),
+                complete: false,
+            },
+        }))
+    }
+
+    fn read_line(
+        &mut self,
+        line: &[u8],
+        index: usize,
+        output_dir: &Path,
+        source_path: &Path,
+    ) -> Result<Option<ReaderChunk>, String> {
+        let value: serde_json::Value = serde_json::from_slice(line)
+            .map_err(|error| format!("The synthesis progress log is invalid: {error}"))?;
+        if let Some(header) = &self.header {
+            return manifest_chunk(&value, index, output_dir, &header.dir).map(Some);
+        }
+        let canonical_output = output_dir
+            .canonicalize()
+            .map_err(|error| format!("Could not inspect generated audio: {error}"))?;
+        self.header = Some(session_header(&value, source_path, canonical_output)?);
+        self.total = value
+            .get("total_units")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|total| usize::try_from(total).ok())
+            .unwrap_or(0);
+        Ok(None)
+    }
 }
 
 /// Write `session.json` into the session's own run directory.
@@ -1002,7 +1088,8 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A run part-way through: `ready` of `total` passages written.
+    /// A run part-way through: `ready` of `total` passages in its progress
+    /// log, and the manifest too once every passage is ready.
     fn write_partial_run(root: &Path, sha: &str, ready: usize, total: usize) {
         let chunks_dir = root.join("chunks/run");
         fs::create_dir_all(&chunks_dir).unwrap();
@@ -1017,35 +1104,43 @@ mod tests {
                 })
             })
             .collect();
-        let manifest = serde_json::json!({
+        let header = serde_json::json!({
             "schema_version": 2, "document_source_sha256": sha, "engine": "Piper",
             "voice": "en_US-test-medium",
             "audio_format": {"sample_rate": 22050, "channels": 1, "sample_width_bytes": 2},
-            "total_units": total, "completed_units": ready, "complete": ready == total,
-            "chunks": chunks,
+            "total_units": total, "complete": false,
         });
-        fs::write(root.join("audio_chunks.json"), manifest.to_string()).unwrap();
+        let log: String = std::iter::once(&header)
+            .chain(&chunks)
+            .map(|line| format!("{line}\n"))
+            .collect();
+        fs::write(root.join(PROGRESS_LOG), log).unwrap();
+        if ready == total {
+            let mut manifest = header;
+            manifest["complete"] = true.into();
+            manifest["completed_units"] = ready.into();
+            manifest["chunks"] = chunks.into();
+            fs::write(root.join("audio_chunks.json"), manifest.to_string()).unwrap();
+        }
     }
 
     #[test]
-    fn a_streaming_run_is_extended_one_batch_of_passages_at_a_time() {
+    fn a_streaming_run_is_followed_one_batch_of_passages_at_a_time() {
         let root = std::env::temp_dir().join(format!("sonara-stream-{}", make_job_id()));
         fs::create_dir_all(&root).unwrap();
         let source = Path::new("/docs/long.pdf");
         let sha = "a1".repeat(32);
-        // Before the first passage there is no manifest to read.
-        assert!(refresh_partial_session(&root, source, None).is_err());
+        let mut reader = ProgressReader::default();
+        // Before the worker writes anything there is nothing to read.
+        assert!(reader.poll(&root, source).unwrap().is_none());
         write_partial_run(&root, &sha, 0, 5);
-        assert!(refresh_partial_session(&root, source, None)
-            .unwrap()
-            .is_none());
+        assert!(reader.poll(&root, source).unwrap().is_none());
+        assert_eq!(reader.header().unwrap().source_sha256, sha);
 
         write_partial_run(&root, &sha, 2, 5);
-        let first = refresh_partial_session(&root, source, None)
-            .unwrap()
-            .unwrap();
+        let first = reader.poll(&root, source).unwrap().unwrap();
         assert_eq!(first.first_new, 0);
-        assert_eq!(first.session.chunks.len(), 2);
+        assert_eq!(first.chunks.len(), 2);
         assert_eq!(
             first.progress,
             ManifestProgress {
@@ -1058,18 +1153,35 @@ mod tests {
             !root.join(SESSION_FILE).exists(),
             "a partial run is not saved"
         );
+        // Nothing new: nothing to publish.
+        assert!(reader.poll(&root, source).unwrap().is_none());
 
+        // A passage being written is left until its line is whole.
         write_partial_run(&root, &sha, 4, 5);
-        let second = refresh_partial_session(&root, source, Some(&first.session))
-            .unwrap()
-            .unwrap();
-        assert_eq!(second.first_new, 2);
-        assert_eq!(second.session.chunks.len(), 4);
-        assert_eq!(second.session.chunks[3].unit_id.as_deref(), Some("u-3"));
+        let whole = fs::read(root.join(PROGRESS_LOG)).unwrap();
+        fs::write(root.join(PROGRESS_LOG), &whole[..whole.len() - 10]).unwrap();
+        let second = reader.poll(&root, source).unwrap().unwrap();
+        assert_eq!((second.first_new, second.chunks.len()), (2, 1));
+        fs::write(root.join(PROGRESS_LOG), &whole).unwrap();
+        let third = reader.poll(&root, source).unwrap().unwrap();
+        assert_eq!((third.first_new, third.chunks.len()), (3, 1));
+        assert_eq!(third.chunks[0].unit_id.as_deref(), Some("u-3"));
+        assert_eq!(third.progress.completed, 4);
 
-        // A manifest for another document is refused, not merged.
-        write_partial_run(&root, &"b2".repeat(32), 4, 5);
-        assert!(refresh_partial_session(&root, source, Some(&second.session)).is_err());
+        // A passage whose audio is missing stops the read there, and is
+        // read again on the next poll.
+        let mut log = whole.clone();
+        log.extend_from_slice(
+            b"{\"unit_id\":\"u-4\",\"duration_seconds\":1,\"audio_file\":\"chunks/run/chunk-000004.wav\"}\n",
+        );
+        fs::write(root.join(PROGRESS_LOG), &log).unwrap();
+        assert!(reader.poll(&root, source).is_err());
+        fs::write(root.join("chunks/run/chunk-000004.wav"), b"RIFF").unwrap();
+        assert_eq!(reader.poll(&root, source).unwrap().unwrap().first_new, 4);
+
+        // A log that was replaced is refused, not merged.
+        write_partial_run(&root, &"b2".repeat(32), 1, 5);
+        assert!(reader.poll(&root, source).is_err());
 
         write_partial_run(&root, &sha, 5, 5);
         let done = load_reader_session(&root, source).unwrap();
@@ -1089,13 +1201,14 @@ mod tests {
         let source = Path::new("/docs/a.pdf");
         let state = AppState::default();
         *state.session.lock().unwrap() = Some(load_reader_session(&old_run, source).unwrap());
-        let streaming = refresh_partial_session(&new_run, source, None)
-            .unwrap()
-            .unwrap();
+        let mut reader = ProgressReader::default();
+        let first = reader.poll(&new_run, source).unwrap().unwrap();
+        let mut streaming = reader.header().unwrap().clone();
+        streaming.chunks = first.chunks;
         *state.streaming.lock().unwrap() = Some(crate::StreamingSession {
             job_id: "job".to_owned(),
             total_chunks: 3,
-            session: streaming.session,
+            session: streaming,
         });
 
         match session_audio_lookup(&state, &sha, 0) {

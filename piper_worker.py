@@ -16,6 +16,33 @@ PIPER_SENTENCE_PAUSE_MS = 200
 MAX_SENTENCE_PAUSE_MS = 2000
 
 
+def _load_voice(model_path: Path, config_path: Path | None):
+    """Load a Piper voice with ONNX Runtime's memory pattern turned off.
+
+    Piper's own loader uses the default session options. The memory pattern
+    plans and keeps an allocation for each input shape it sees, and every
+    passage has a different length, so the worker grew from 630 to 850 MiB
+    over 300 passages and kept growing. Without it the worker stays at about
+    590 MiB at the same speed (docs/BENCHMARKS.md, "Speech worker memory").
+    """
+    import onnxruntime
+    from piper import PiperVoice
+    from piper.config import PiperConfig
+
+    effective_config = config_path or model_path.with_suffix(model_path.suffix + ".json")
+    config = PiperConfig.from_dict(json.loads(effective_config.read_text(encoding="utf-8")))
+    options = onnxruntime.SessionOptions()
+    options.enable_mem_pattern = False
+    try:
+        session = onnxruntime.InferenceSession(
+            str(model_path), sess_options=options, providers=["CPUExecutionProvider"]
+        )
+        return PiperVoice(config=config, session=session, download_dir=Path.cwd())
+    except TypeError:
+        # A Piper release with a different constructor: its own loader still works.
+        return PiperVoice.load(model_path, config_path=config_path, use_cuda=False, download_dir=None)
+
+
 def _send(message: dict) -> None:
     sys.stdout.write(json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n")
     sys.stdout.flush()
@@ -28,10 +55,9 @@ def main() -> int:
     model_path = Path(sys.argv[1])
     config_path = Path(sys.argv[2]) if len(sys.argv) == 3 else None
     try:
-        from piper import PiperVoice
         from piper.config import SynthesisConfig
 
-        voice = PiperVoice.load(model_path, config_path=config_path, use_cuda=False, download_dir=None)
+        voice = _load_voice(model_path, config_path)
         effective_config = config_path or model_path.with_suffix(model_path.suffix + ".json")
         voice_metadata = json.loads(effective_config.read_text(encoding="utf-8"))
     except Exception as exc:

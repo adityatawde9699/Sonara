@@ -34,7 +34,7 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 | No tray library | Sonara run in `bwrap` with `libappindicator3` masked | starts, logs "the system tray is unavailable", exits cleanly on SIGTERM |
 | Window growth on Wayland | three relaunches | the size stays the same (the window-state plugin grew it by the header bar and shadow each launch, so it was replaced) |
 | `.deb` | `tauri build --debug --bundles deb` with the pinned CLI 2.10.1 | `Exec=sonara-desktop %F` with the five MIME types; `desktop-file-validate` passes |
-| Unit tests | `cargo test`, `npm test` | Rust 78 pass (2 ignored), frontend 150 pass, Python 267 (7 skipped) |
+| Unit tests | `cargo test`, `npm test` | Rust 83 pass (3 ignored), frontend 153 pass, Python 270 (7 skipped) |
 | Lint and format | `cargo clippy --all-targets -D warnings`, `cargo fmt --check`, `tsc -b`, `npm run lint` | clean; the three `ReaderPanel.tsx` lint warnings were already there before this work |
 | Audit | `cargo audit` against master's lockfile | no new advisories; the new crates are in `THIRD_PARTY_RUST.md` |
 
@@ -64,6 +64,22 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 The extracted text of a PDF is still not the PDF: in the sample, detecting headings by line height missed a third-level heading, and Poppler joined two list items into one block. The page view is the faithful one; the text view says it is extracted text.
 
 Not done: the PDF's own bookmarks (no bundled tool reads them; `pdftotext` and `pdftoppm` are the only Poppler tools shipped), tables, figures and equations as structure in the text view (they are visible in the page view), and sentence-level highlighting (no engine reports sentence times; the passage is already the unit that is timed exactly).
+
+## Performance (Phase 4)
+
+Measured first; the numbers are in [BENCHMARKS.md](BENCHMARKS.md), "Desktop performance".
+
+| Area | Found | Changed | How it was checked |
+|---|---|---|---|
+| Following synthesis | The worker rewrote the whole manifest after each passage and the app re-parsed it every 150 ms: quadratic, 17 GB of writes for a 3,121-passage book | An append-only progress log (`audio_chunks.progress.jsonl`), read from where the last poll stopped; the streaming session is extended in place. The final manifest is unchanged | Rust and Python unit tests (a half-written line, a passage whose audio is not there yet, a replaced log); both end-to-end tests, including the crash and resume |
+| Progress bar | The endless sliding bar kept the main thread at 20 % of a core during synthesis | Fills with the passages ready; slides only before the first one | Per-thread CPU from `/proc`: 20 % → 6 % |
+| Piper worker | Grew without limit (ONNX Runtime's memory pattern) | Loaded with the memory pattern off | 300-passage runs: flat at 593 MiB, same speed; in the app 590 MiB after 90 s instead of 1,072 |
+| Local language models | Nothing stopped a model that does not fit from being loaded while speech was being prepared | Estimated from the GGUF header and `MemAvailable`; refused with the sizes while a speech job runs | Estimates within 5 % of nine measured runs; natively, an 8B model at 65,536 tokens refused during synthesis and started after it, for llama-server and the embedded provider |
+| Diagnostics | No view of memory use | Settings → Memory, by role, read when opened | Unit tests; compared with `ps` during synthesis |
+| Quit during a speech job | SIGTERM as a job ended hung Sonara (1 run in 4): the tray refresh held its lock while waiting for the main thread, which was waiting for that lock to remove the tray. A Phase 1 bug | The handles are copied out of the lock first, and no refresh runs once Sonara is quitting | 12 runs of SIGTERM at 2–20 s into synthesis: all exited within 0.2 s |
+| Reading view, playback, PDF pages, idle | Within budget: interactions 18–89 ms on the 112,000-word book, frames under 50 ms, no growth over repeated use, idle 0 % | Nothing | As in BENCHMARKS.md |
+
+Not done: turning off ONNX Runtime's arena in the low-resource profile (saves 330 MiB but costs 15 % of the speed; not measured on the low-end setup), Kokoro's session options (not installed here), and memory checks on Windows and macOS, which have no `MemAvailable` reading.
 
 ## Not verified
 

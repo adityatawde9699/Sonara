@@ -57,6 +57,8 @@ const COMPOSITE_WIDGETS =
 export function useSonara() {
   const tauriAvailable = isTauriAvailable();
   const [phase, setPhase] = useState<AppPhase>("idle");
+  /** Passages ready of those planned, once the running job reports them. */
+  const [synthesisProgress, setSynthesisProgress] = useState<{ ready: number; total: number } | null>(null);
   // Settles once the saved session has been restored (or found missing), so
   // a document opened at launch is shown after it, not replaced by it.
   const [startup] = useState(() => {
@@ -135,6 +137,7 @@ export function useSonara() {
 
   const handleSynthesisProgress = useCallback(async (payload: SynthesisProgress) => {
     const { completedChunks, totalChunks } = payload;
+    setSynthesisProgress({ ready: completedChunks, total: totalChunks });
     if (payload.session) {
       await startStreaming(payload.session, totalChunks);
       return;
@@ -243,6 +246,7 @@ export function useSonara() {
 
   const beginSynthesis = useCallback(async () => {
     suspend();
+    setSynthesisProgress(null);
     setPhase("synthesizing");
     setStatusText(`Preparing speech with the local ${speechEngine === "kokoro" ? "Kokoro" : "Piper"} voice…`);
     try {
@@ -419,6 +423,7 @@ export function useSonara() {
   return {
     // State
     phase,
+    synthesisProgress,
     documentName,
     statusText,
     errorText,
