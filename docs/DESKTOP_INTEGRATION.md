@@ -21,7 +21,7 @@ Verified on Ubuntu with GNOME 50 on Wayland (WebKitGTK 2.52), and under Xvfb wit
 | OS media controls | `navigator.mediaSession` metadata (document, "Passage n of N"), playback state, position, and play/pause/next/previous/seek handlers. WebKitGTK exports this as an MPRIS player. | `ui-react/src/hooks/useDesktop.ts` |
 | Playback state | The planned silence between passages now counts as playing, so the tray and media controls no longer flicker to Play between passages, and pausing in the silence holds the rest of it. | `useAudioPlayer.ts::handleEnded` |
 
-The frontend's capability is still `core:default` only. Every plugin is called from Rust, and the frontend has no filesystem, shell, shortcut or notification permission of its own.
+The frontend's capability is `core:default` and Sonara's own commands, for Sonara's own pages only (Phase 5). Every plugin is called from Rust, and the frontend has no filesystem, shell, shortcut or notification permission of its own.
 
 ## Verification
 
@@ -34,7 +34,7 @@ The frontend's capability is still `core:default` only. Every plugin is called f
 | No tray library | Sonara run in `bwrap` with `libappindicator3` masked | starts, logs "the system tray is unavailable", exits cleanly on SIGTERM |
 | Window growth on Wayland | three relaunches | the size stays the same (the window-state plugin grew it by the header bar and shadow each launch, so it was replaced) |
 | `.deb` | `tauri build --debug --bundles deb` with the pinned CLI 2.10.1 | `Exec=sonara-desktop %F` with the five MIME types; `desktop-file-validate` passes |
-| Unit tests | `cargo test`, `npm test` | Rust 83 pass (3 ignored), frontend 153 pass, Python 270 (7 skipped) |
+| Unit tests | `cargo test`, `npm test` | Rust 86 pass (3 ignored), frontend 156 pass, Python 270 (7 skipped) |
 | Lint and format | `cargo clippy --all-targets -D warnings`, `cargo fmt --check`, `tsc -b`, `npm run lint` | clean; the three `ReaderPanel.tsx` lint warnings were already there before this work |
 | Audit | `cargo audit` against master's lockfile | no new advisories; the new crates are in `THIRD_PARTY_RUST.md` |
 
@@ -80,6 +80,12 @@ Measured first; the numbers are in [BENCHMARKS.md](BENCHMARKS.md), "Desktop perf
 | Reading view, playback, PDF pages, idle | Within budget: interactions 18–89 ms on the 112,000-word book, frames under 50 ms, no growth over repeated use, idle 0 % | Nothing | As in BENCHMARKS.md |
 
 Not done: turning off ONNX Runtime's arena in the low-resource profile (saves 330 MiB but costs 15 % of the speed; not measured on the low-end setup), Kokoro's session options (not installed here), and memory checks on Windows and macOS, which have no `MemAvailable` reading.
+
+## Security (Phase 5)
+
+The audit, what changed and what was checked, is in [SECURITY_REVIEW.md](SECURITY_REVIEW.md), "Desktop boundary audit". In short: Sonara's commands are now checked against the capability, so a page from another origin gets none of them; the window cannot be navigated away from Sonara; the assistant drawer says where document passages go; the data directory is private; `pdftoppm` no longer inherits Sonara's environment. Each was verified in the running app, and both end-to-end tests pass with the commands under the capability.
+
+Not verified: the navigation guard and the command check on Windows (`http://tauri.localhost`) and macOS, and a real link dropped onto the window (the navigation it would cause was tested directly).
 
 ## Not verified
 

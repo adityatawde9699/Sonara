@@ -364,8 +364,52 @@ pub(crate) fn remove_run(run_dir: &Path) {
     let _ = fs::remove_dir_all(run_dir);
 }
 
+/// Keep Sonara's data to its user. It holds the text of the documents read,
+/// their audio and the library; created with the default umask the directory
+/// is readable by other accounts wherever home directories are. Only the top
+/// directory needs it: nothing below can be reached without it.
+pub(crate) fn make_private(app_data: &Path) -> Result<(), String> {
+    fs::create_dir_all(app_data)
+        .map_err(|error| format!("Could not prepare Sonara's data directory: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(app_data)
+            .map_err(|error| format!("Could not inspect Sonara's data directory: {error}"))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            fs::set_permissions(app_data, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("Could not make Sonara's data private: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(unix)]
+    fn the_data_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("sonara-private-{}", crate::make_job_id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+        make_private(&root).unwrap();
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // A new directory is created private too.
+        let fresh = root.join("fresh");
+        make_private(&fresh).unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
     use crate::make_job_id;
 

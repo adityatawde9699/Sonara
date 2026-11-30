@@ -18,6 +18,7 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - The reading view shows headings, lists, quotes and tables as such, and has a Contents outline (Alt+↓ and Alt+↑ move between headings).
 - PDFs are read page by page, with a Go to page box, and can be shown as the original pages, drawn on this device, with the passage being read outlined. Click a paragraph on the page to listen from it.
 - Settings → Memory shows what Sonara and the programs it started hold in memory, and how much is free (Linux).
+- The assistant says where your question goes: "Answered on this device", or the server that receives passages from the document with each question.
 - While speech is being prepared, Sonara does not start llama-server or load an embedded model that would not fit in the free memory, and says how much it needs (Linux).
 
 ### Changed
@@ -36,6 +37,8 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - If Sonara closes while preparing speech, the next launch offers the document again, reusing the passages already made and keeping your place.
 - Retrying a passage after an error continues from where it stopped.
 - A document opened from the file manager while a previous session is restored is no longer replaced by that session.
+- Security: a web page loaded into Sonara's window could have used Sonara's commands, including reading the open document. Commands now answer only Sonara's own pages, and the window can no longer be navigated away from Sonara.
+- Sonara's data directory (document text, audio, library) is private to your account; it was readable by other accounts on systems with open home directories.
 - Quitting (or SIGTERM) just as a speech job ended could hang Sonara: updating the tray held a lock the quit was waiting for.
 
 ## v2.1.0 - 2026-11-29

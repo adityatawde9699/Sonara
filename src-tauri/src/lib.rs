@@ -1484,6 +1484,32 @@ fn shutdown(app: &AppHandle) {
     desktop::shutdown(app);
 }
 
+/// The window shows Sonara's own pages and nothing else. A link dropped on
+/// the window, or anything else that would navigate it, is refused, and not
+/// opened elsewhere either: a page from another origin must never stand in
+/// for Sonara. (The capability already denies such a page every command.)
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("sonara-navigation")
+        .on_navigation(|_, url| {
+            let allowed = is_app_url(url);
+            if !allowed {
+                eprintln!("sonara: refused to navigate the window to {}", url.scheme());
+            }
+            allowed
+        })
+        .build()
+}
+
+/// Sonara's own origin: `tauri://localhost` (Linux, macOS) or
+/// `http(s)://tauri.localhost` (Windows).
+fn is_app_url(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        _ => false,
+    }
+}
+
 pub fn run() {
     let builder = tauri::Builder::default();
     // First, so a second launch hands over its files and exits before it
@@ -1505,6 +1531,7 @@ pub fn run() {
         ))
         .plugin(shortcuts::plugin());
     let app = builder
+        .plugin(navigation_guard())
         .plugin(tauri_plugin_notification::init())
         .manage(desktop::Desktop::default())
         .manage(AppState::default())
@@ -1571,6 +1598,9 @@ pub fn run() {
             }))?;
             app.manage(audio_server);
             let app_data = app.path().app_local_data_dir()?;
+            if let Err(error) = storage::make_private(&app_data) {
+                eprintln!("sonara: {error}");
+            }
             match migrate::migrate_to_v2(&app_data) {
                 Ok(report) if !report.already_current => {
                     eprintln!("sonara: upgraded local data to version 2: {report:?}");
@@ -1667,6 +1697,59 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_may_only_show_sonaras_own_pages() {
+        let url = |text: &str| tauri::Url::parse(text).unwrap();
+        assert!(is_app_url(&url("tauri://localhost/index.html#reader")));
+        assert!(is_app_url(&url("http://tauri.localhost/")));
+        assert!(is_app_url(&url("https://tauri.localhost/assets/a.js")));
+        for other in [
+            "http://127.0.0.1:18765/",
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "file:///etc/passwd",
+            "tauri://evil/",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+        ] {
+            assert!(!is_app_url(&url(other)), "{other} must be refused");
+        }
+    }
+
+    /// Every command the handler registers is declared in build.rs, so
+    /// the capability check applies to it, and nothing else is declared.
+    #[test]
+    fn every_command_is_declared_for_the_capability_check() {
+        let source = include_str!("lib.rs");
+        let start = source.find("generate_handler![").unwrap();
+        let end = start + source[start..].find(']').unwrap();
+        let mut registered: Vec<&str> = source[start + "generate_handler![".len()..end]
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        let build = include_str!("../build.rs");
+        let mut declared: Vec<&str> = build
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect();
+        registered.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(registered, declared);
+        let capability = include_str!("../capabilities/default.json");
+        for name in declared {
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                capability.contains(&permission),
+                "{permission} is not granted"
+            );
+        }
+        assert!(
+            !capability.contains("\"remote\""),
+            "no remote origin may call commands"
+        );
+    }
+
     use super::*;
     use std::io::Write;
 

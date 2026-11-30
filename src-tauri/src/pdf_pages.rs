@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -116,7 +116,8 @@ pub(crate) fn render(cache: &PageCache, request: &PageRequest<'_>) -> Result<Arc
         .scratch
         .join(format!("page-{}-{}", crate::make_job_id(), key.page));
     let page = key.page.to_string();
-    let mut command = Command::new(pdftoppm_path(request.runtime));
+    // Like the other workers: a cleared environment, not Sonara's own.
+    let mut command = crate::process_tree::worker_command(&pdftoppm_path(request.runtime), false);
     command
         .args([
             "-png",

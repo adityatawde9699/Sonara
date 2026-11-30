@@ -1875,6 +1875,15 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
   white-space: nowrap;
 }
 
+.assistant-reach {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.assistant-reach.is-remote { color: var(--accent); }
+.assistant-reach strong { font-weight: 600; }
+
 .assistant-doc-name {
   overflow: hidden;
   margin-top: 2px;
