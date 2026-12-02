@@ -16,6 +16,7 @@
     <title>Sonara — your documents, read aloud on your own computer</title>
     <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
     <link rel="preload" href="assets/fonts/newsreader-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="preload" href="assets/fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="styles/main.css">
     <script src="scripts/theme.js"></script>
     <script type="module" src="scripts/main.js"></script>
@@ -49,61 +50,63 @@
     </header>
 
     <main id="main-content">
-      <section class="hero section-wrap" aria-labelledby="hero-title">
-        <div class="hero-copy">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-top section-wrap">
           <h1 id="hero-title">Your documents, read aloud on your own computer</h1>
-          <p>Sonara narrates PDFs, e-books, Word files and notes with a voice that runs on your machine, and highlights each passage as it reads.</p>
-          <section class="download-card" id="download" aria-labelledby="download-title" data-ui>
-            <div class="download-heading">
-              <h2 id="download-title">Download Sonara</h2>
-              <p id="download-status" role="status" aria-live="polite">Checking the latest release</p>
-            </div>
-            <div class="download-controls">
-              <div class="download-selects">
-                <label>
-                  <span>Platform</span>
-                  <select id="download-platform" autocomplete="off">
-                    <option value="">Choose platform</option>
-                    <option value="linux">Linux</option>
-                    <option value="macos">macOS</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Architecture</span>
-                  <select id="download-arch" autocomplete="off">
-                    <option value="auto">Detected</option>
-                    <option value="x86_64">x86_64</option>
-                    <option value="aarch64">ARM64</option>
-                  </select>
-                </label>
-              </div>
+          <div class="hero-side">
+            <p class="hero-lede">Sonara narrates PDFs, e-books, Word files and notes with a voice that runs on your machine, and highlights each passage as it reads.</p>
+            <section class="download" id="download" aria-labelledby="download-title" data-ui>
+              <h2 id="download-title" class="visually-hidden">Download Sonara</h2>
               <div class="download-actions">
                 <a class="button button-primary download-button" id="download-button" href="https://github.com/adityatawde9699/Sonara/releases" aria-describedby="download-status">Browse releases</a>
                 <a class="text-link" id="latest-release-link" href="https://github.com/adityatawde9699/Sonara/releases/latest" target="_blank" rel="noopener noreferrer">All files on GitHub</a>
               </div>
-            </div>
-            <p class="download-meta" id="download-meta">Installer details will appear here</p>
-          </section>
+              <p class="download-status" id="download-status" role="status" aria-live="polite">Checking the latest release</p>
+              <p class="download-meta" id="download-meta">Installer details will appear here</p>
+              <details class="download-choose">
+                <summary>Choose another platform</summary>
+                <div class="download-selects">
+                  <label>
+                    <span>Platform</span>
+                    <select id="download-platform" autocomplete="off">
+                      <option value="">Choose platform</option>
+                      <option value="linux">Linux</option>
+                      <option value="macos">macOS</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Architecture</span>
+                    <select id="download-arch" autocomplete="off">
+                      <option value="auto">Detected</option>
+                      <option value="x86_64">x86_64</option>
+                      <option value="aarch64">ARM64</option>
+                    </select>
+                  </label>
+                </div>
+              </details>
+            </section>
+          </div>
         </div>
 
-        <figure class="product-window actual-product-shot">
-          <img src="assets/images/sonara-reader.webp" data-theme-src-dark="assets/images/sonara-reader.webp" data-theme-src-light="assets/images/sonara-reader-light.webp" width="1920" height="1200" alt="Sonara's reading view with a chapter of Thoreau's Walden open. The paragraph beginning “I went to the woods because I wished to live deliberately” is highlighted while it is read, and the player at the bottom shows passage 7 of 15." fetchpriority="high">
-          <figcaption>Sonara 1.0.10, reading view. Text: Henry David Thoreau, Walden (1854), from Project Gutenberg</figcaption>
+        <figure class="hero-window section-wrap actual-product-shot">
+          <div class="window-frame">
+            <picture>
+              <source media="(max-width: 700px)" srcset="assets/images/sonara-reader-mobile.webp" width="1500" height="980">
+              <img src="assets/images/sonara-reader.webp" width="2400" height="1518" alt="Sonara's reading view with Strunk's The Elements of Style open. The contents list on the left marks rule 1, the list item “Burns's poems” is highlighted while it is read, and the player at the bottom shows passage 7 of 15 at 0:17 of 1:01, read by the John voice." fetchpriority="high">
+            </picture>
+          </div>
+          <figcaption>Sonara 2.2.0, reading view. Text: William Strunk Jr., The Elements of Style (1918)</figcaption>
         </figure>
       </section>
 
       <section class="intro section-wrap" aria-labelledby="intro-title">
         <h2 id="intro-title">Make room for listening</h2>
-        <div class="intro-copy">
-          <p>Reports, research, books and notes do not always fit into a quiet hour with a screen. Sonara gives those documents a spoken form you can follow, pause and come back to.</p>
-          <p>It is a desktop reader built around the source document and its narration, not a new library to fill or a service that needs your files.</p>
-        </div>
+        <p class="intro-lead">Reports, research, books and notes do not always fit into a quiet hour with a screen. Sonara gives those documents a spoken form you can follow, pause and come back to.</p>
+        <p class="intro-note">It is a desktop reader built around the source document and its narration, not a new library to fill or a service that needs your files.</p>
       </section>
 
       <section class="feature-section section-wrap" id="features" aria-labelledby="features-title">
-        <div class="feature-heading">
-          <h2 id="features-title">The document stays yours</h2>
-        </div>
+        <h2 id="features-title">The document stays yours</h2>
         <div class="feature-list">
           <article class="feature-row">
             <h3>Bring the formats you use</h3>
@@ -128,25 +131,23 @@
         </div>
       </section>
 
-      <section class="formats-section" aria-labelledby="formats-title">
-        <div class="formats-inner section-wrap">
-          <div class="formats-copy">
-            <h2 id="formats-title">Start with a file you have</h2>
-            <p>Sonara extracts text on your computer, then prepares speech with a local voice. Some complex layouts may need a closer look.</p>
-          </div>
-          <ul class="format-list" aria-label="Supported document formats">
-            <li><span>PDF</span><small>Portable document</small></li>
-            <li><span>EPUB</span><small>E-book</small></li>
-            <li><span>DOCX</span><small>Word document</small></li>
-            <li><span>TXT</span><small>Plain text</small></li>
-            <li><span>MD</span><small>Markdown</small></li>
-          </ul>
-          <p class="format-note">Scanned PDFs are read with Tesseract OCR, included in the installers.</p>
+      <section class="formats-section section-wrap" aria-labelledby="formats-title">
+        <div class="formats-copy">
+          <h2 id="formats-title">Start with a file you have</h2>
+          <p>Sonara extracts text on your computer, then prepares speech with a local voice. Some complex layouts may need a closer look.</p>
         </div>
+        <ul class="format-list" aria-label="Supported document formats">
+          <li><span>PDF</span><small>Portable document</small></li>
+          <li><span>EPUB</span><small>E-book</small></li>
+          <li><span>DOCX</span><small>Word document</small></li>
+          <li><span>TXT</span><small>Plain text</small></li>
+          <li><span>MD</span><small>Markdown</small></li>
+        </ul>
+        <p class="format-note">Scanned PDFs are read with Tesseract OCR, included in the installers.</p>
       </section>
 
       <section class="workflow section-wrap" id="how-it-works" aria-labelledby="workflow-title">
-        <div class="workflow-heading">
+        <div class="section-heading">
           <h2 id="workflow-title">From file to listening</h2>
           <p>Four steps, each one close to the document and the controls you need.</p>
         </div>
@@ -182,18 +183,17 @@
           </div>
           <div class="spoken-demo" data-ui>
             <div class="demo-topline">
-              <span>Spoken-text preview</span>
+              <div class="demo-tabs" role="tablist" aria-label="Example text view">
+                <button id="source-tab" type="button" role="tab" aria-selected="true" aria-controls="source-panel" tabindex="0">Source</button>
+                <button id="spoken-tab" type="button" role="tab" aria-selected="false" aria-controls="spoken-panel" tabindex="-1">Spoken preview</button>
+              </div>
               <span class="demo-example">Example</span>
             </div>
-            <div class="demo-tabs" role="tablist" aria-label="Example text view">
-              <button id="source-tab" type="button" role="tab" aria-selected="true" aria-controls="source-panel" tabindex="0">Source</button>
-              <button id="spoken-tab" type="button" role="tab" aria-selected="false" aria-controls="spoken-panel" tabindex="-1">Spoken preview</button>
-            </div>
             <div id="source-panel" class="demo-panel" role="tabpanel" aria-labelledby="source-tab" tabindex="0">
-              <p>This guide covers 5 km/h. See e.g. the opening note.</p>
+              <p>This guide covers <span class="demo-term">5 km/h</span>. See <span class="demo-term">e.g.</span> the opening note.</p>
             </div>
             <div id="spoken-panel" class="demo-panel" role="tabpanel" aria-labelledby="spoken-tab" tabindex="0" hidden>
-              <p>This guide covers five kilometers per hour. See for example the opening note.</p>
+              <p>This guide covers <mark>five kilometers per hour</mark>. See <mark>for example</mark> the opening note.</p>
             </div>
             <p class="demo-footnote">Example only. Your source document stays unchanged.</p>
           </div>
@@ -201,21 +201,21 @@
       </section>
 
       <section class="engines section-wrap" aria-labelledby="engines-title">
-        <div class="engines-intro">
+        <div class="section-heading">
           <h2 id="engines-title">Different tools, clear roles</h2>
           <p>Speech engines create the audio. Language models only power the separate assistant.</p>
         </div>
         <div class="engine-list">
           <article class="engine-row">
-            <div class="engine-name"><h3>Piper</h3><span>Default voice engine</span></div>
+            <h3>Piper</h3><span>Default voice engine</span>
             <p>Included in the app. Four American English voices, about 60 MB each, download from Settings.</p>
           </article>
           <article class="engine-row">
-            <div class="engine-name"><h3>Kokoro</h3><span>Second voice engine</span></div>
+            <h3>Kokoro</h3><span>Second voice engine</span>
             <p>Included in the app. Its model and voice files, about 350 MB, download from Settings.</p>
           </article>
           <article class="engine-row">
-            <div class="engine-name"><h3>Assistant</h3><span>Optional, not for speech</span></div>
+            <h3>Assistant</h3><span>Optional, not for speech</span>
             <p>An embedded llama.cpp model, a local Ollama server, or OpenAI and Gemini. None of them is needed to read a document aloud.</p>
           </article>
         </div>
@@ -223,32 +223,30 @@
 
       <section class="privacy-section" id="privacy" aria-labelledby="privacy-title">
         <div class="privacy-inner section-wrap">
-          <div class="privacy-statement">
-            <h2 id="privacy-title">Your document stays on your computer for speech</h2>
-          </div>
+          <h2 id="privacy-title">Your document stays on your computer for speech</h2>
           <div class="privacy-detail">
             <p>Text extraction, OCR, audio generation and playback all run on your computer. Voice models download only when you press Download in Settings, from fixed sources, and are checked before use.</p>
             <p>Assistant providers are configured separately. If you choose an external provider and use an assistant feature, relevant document text may be sent to that provider. Review the provider and settings before use.</p>
-            <a class="text-link" href="https://github.com/adityatawde9699/Sonara/blob/master/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer">Read the privacy notes</a>
           </div>
+          <a class="text-link" href="https://github.com/adityatawde9699/Sonara/blob/master/docs/PRIVACY.md" target="_blank" rel="noopener noreferrer">Read the privacy notes</a>
         </div>
       </section>
 
       <section class="product-story section-wrap" aria-labelledby="story-title">
-        <div class="story-heading">
+        <div class="section-heading">
           <h2 id="story-title">Text and audio stay in step</h2>
           <p>The player marks every passage of the document, and the current one is lit. Jump to any passage, or click a paragraph in the reading view to listen from there.</p>
         </div>
         <figure class="story-shot actual-product-shot">
-          <img src="assets/images/sonara-player.webp" data-theme-src-dark="assets/images/sonara-player.webp" data-theme-src-light="assets/images/sonara-player-light.webp" width="1600" height="172" alt="Sonara's player bar: the Walden chapter paused at 3 minutes 23 seconds of 7 minutes 31, with a row of fifteen passage marks and the seventh lit." loading="lazy">
-          <figcaption>The player, paused on passage 7 of 15</figcaption>
+          <div class="window-frame">
+            <img src="assets/images/sonara-player.webp" width="2240" height="254" alt="Sonara's player bar: The Elements of Style at 0:17 of 1:01, pausing between passages, with a row of fifteen passage marks and the seventh lit." decoding="async">
+          </div>
+          <figcaption>The player, on passage 7 of 15</figcaption>
         </figure>
       </section>
 
       <section class="faq-section section-wrap" id="faq" aria-labelledby="faq-title">
-        <div class="faq-heading">
-          <h2 id="faq-title">Questions, plainly answered</h2>
-        </div>
+        <h2 id="faq-title">Questions, plainly answered</h2>
         <div class="faq-list">
           <details>
             <summary>What is Sonara?</summary>
@@ -287,13 +285,9 @@
 
       <section class="closing-section" aria-labelledby="closing-title">
         <div class="closing-inner section-wrap">
-          <div>
-            <h2 id="closing-title">Keep the page.<br>Take the sound</h2>
-          </div>
-          <div class="closing-action">
-            <p>Sonara is free and open source under the GPL. Read the release notes, or look through the code.</p>
-            <a class="button button-light" href="https://github.com/adityatawde9699/Sonara/releases/latest" target="_blank" rel="noopener noreferrer">Open the latest release</a>
-          </div>
+          <h2 id="closing-title">Keep the page.<br>Take the sound</h2>
+          <p>Sonara is free and open source under the GPL. Read the release notes, or look through the code.</p>
+          <a class="button button-light" href="https://github.com/adityatawde9699/Sonara/releases/latest" target="_blank" rel="noopener noreferrer">Open the latest release</a>
         </div>
       </section>
     </main>
