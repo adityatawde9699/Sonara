@@ -1,6 +1,6 @@
 # Desktop acceptance (2026-12-02)
 
-Phase 7 of the desktop-readiness work: every check run against the final code on the `desktop-integration` branch (PR #24), set against the Phase 0 baseline in [DESKTOP_AUDIT.md](DESKTOP_AUDIT.md). Same key: **Verified** = implemented, with a test or recorded run on the target. **Unverified** = implemented, with no evidence it works there. **Partial**, **Missing**, **N/A**.
+Phase 7 of the desktop-readiness work: every check run against the final code of the `desktop-integration` branch (PR #24, merged as `e18903e`), set against the Phase 0 baseline in [DESKTOP_AUDIT.md](DESKTOP_AUDIT.md). Same key: **Verified** = implemented, with a test or recorded run on the target. **Unverified** = implemented, with no evidence it works there. **Partial**, **Missing**, **N/A**.
 
 Primary target: Ubuntu x86_64 (GNOME, Wayland; Ubuntu 26.04 here, 24.04 for packages). Windows and macOS are compiled and unit-tested on CI runners only.
 
@@ -19,7 +19,7 @@ Primary target: Ubuntu x86_64 (GNOME, Wayland; Ubuntu 26.04 here, 24.04 for pack
 | WebDriver integration test | `e2e/desktop-integration.mjs` | — | pass: command-line open, speech, media controls, window restore, SIGTERM leaving no worker, Open With hand-over, crash recovery |
 | Clean-machine install | `packaging/smoke_installed_linux.sh` on a fresh Ubuntu 24.04 container | — | pass for `.deb` and AppImage (see DESKTOP_INTEGRATION.md, "Distribution") |
 | Upgrade | the published v2.1.0 `.deb`, then this build over it | — | data and settings kept |
-| macOS 15 and Windows | `cargo clippy` and `cargo test` on CI runners | never built | see "Other platforms" |
+| macOS 15 and Windows | `cargo clippy` and `cargo test` on CI runners | never built | clean; macOS 83 pass, Windows 74 pass (3 ignored each; Linux-only tests are compiled out) |
 
 ## Native acceptance on Linux
 
@@ -44,10 +44,10 @@ The checks the specification lists, on the final build.
 
 | Platform | Status | Evidence |
 |---|---|---|
-| Windows x86_64 | Unverified | CI_WINDOWS |
-| macOS Apple Silicon | Unverified | CI_MACOS |
+| Windows x86_64 | Unverified | Builds, passes clippy and 74 Rust tests on `windows-latest` (CI run 46896192498). The app has not been started |
+| macOS Apple Silicon | Unverified | Builds, passes clippy and 83 Rust tests on `macos-15` (CI run 46896192498). The app has not been started |
 
-Neither has run the app with this work. On both, the tray, notifications, global shortcuts, login items, media controls (SMTC, Now Playing), file associations and opening files from the OS are written with Tauri's cross-platform plugins and have never been exercised.
+The first CI runs there failed only on Linux-only test fixtures and an unused import, not on Sonara's behaviour. Neither platform has run the app with this work. On both, the tray, notifications, global shortcuts, login items, media controls (SMTC, Now Playing), file associations and opening files from the OS are written with Tauri's cross-platform plugins and have never been exercised.
 
 ## Remaining limitations
 
