@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       target:
-        description: Build installers. "unix" is Linux and macOS; "all" adds Windows, which needs the SONARA_WINDOWS_PFX_* signing secrets (see docs/RELEASE_PROCESS.md).
+        description: Build installers. "unix" is Linux and macOS; "all" adds Windows, unsigned unless the SONARA_WINDOWS_PFX_* secrets are set (see docs/RELEASE_PROCESS.md).
         required: true
         default: unix
         type: choice
@@ -269,6 +269,10 @@ jobs:
       - name: Install Windows package and verify preserved user data
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          # Without signing secrets the installer is published unsigned, so the
+          # signature checks are skipped; the rest still run.
+          SONARA_WINDOWS_UNSIGNED: ${{ secrets.SONARA_WINDOWS_PFX_BASE64 == '' && '1' || '' }}
         run: ./packaging/smoke_installed_windows.ps1 -Installer release-assets/Sonara-windows-x86_64-setup.exe
       - name: Install Linux runtime prerequisites
         if: runner.os == 'Linux'
@@ -313,7 +317,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           if [[ "$RELEASE_TARGET" == "all" || "$RELEASE_TARGET" == "windows" ]]; then
-            test -n "$WINDOWS_PFX" && test -n "$WINDOWS_PFX_PASSWORD" || { echo "Windows signing secrets are required."; exit 1; }
+            if [[ -z "$WINDOWS_PFX" ]]; then
+              # No code-signing certificate yet: the installer is unsigned,
+              # SmartScreen warns on first run, and the release notes say so.
+              echo "::warning::Publishing an unsigned Windows installer."
+            else
+              test -n "$WINDOWS_PFX_PASSWORD" || { echo "SONARA_WINDOWS_PFX_PASSWORD is required with the Windows certificate."; exit 1; }
+            fi
           fi
           if [[ "$RELEASE_TARGET" == "all" || "$RELEASE_TARGET" == "unix" || "$RELEASE_TARGET" == "macos" ]]; then
             if [[ -z "$APPLE_CERTIFICATE" ]]; then
@@ -355,15 +365,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
           MACOS_UNSIGNED: ${{ secrets.APPLE_CERTIFICATE == '' && '1' || '' }}
+          WINDOWS_UNSIGNED: ${{ secrets.SONARA_WINDOWS_PFX_BASE64 == '' && '1' || '' }}
         run: |
-          notice=""
+          # One notice per unsigned platform in this run; a notice already in
+          # the release body (from an earlier platform run) is not repeated.
+          notices=()
           if [[ "$MACOS_UNSIGNED" == "1" ]] && ls release-assets/Sonara-macos-*.dmg >/dev/null 2>&1; then
-            notice="**macOS:** this build is not signed with an Apple Developer ID or notarized, so macOS blocks it on first launch. Open it once from System Settings → Privacy & Security → Open Anyway, or run \`xattr -dr com.apple.quarantine /Applications/Sonara.app\`."
+            notices+=("**macOS:** this build is not signed with an Apple Developer ID or notarized, so macOS blocks it on first launch. Open it once from System Settings → Privacy & Security → Open Anyway, or run \`xattr -dr com.apple.quarantine /Applications/Sonara.app\`.")
           fi
+          if [[ "$WINDOWS_UNSIGNED" == "1" ]] && ls release-assets/Sonara-windows-*-setup.exe >/dev/null 2>&1; then
+            notices+=("**Windows:** this installer is not code-signed, so SmartScreen shows \"Windows protected your PC\". Choose More info → Run anyway. To check the download first, compare it with \`SHA256SUMS-*.txt\` or run \`gh attestation verify Sonara-windows-x86_64-setup.exe --repo $GITHUB_REPOSITORY\`.")
+          fi
+          body=""
+          exists=""
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            exists=1
             body="$(gh release view "$RELEASE_TAG" --json body --jq .body)"
-            if [[ -n "$notice" && "$body" != *"Apple Developer ID"* ]]; then
+          fi
+          notice=""
+          for item in "${notices[@]}"; do
+            # The first sentence identifies a notice ("**macOS:** ...", "**Windows:** ...").
+            if [[ "$body" != *"${item%%:*}"* ]]; then
+              if [[ -n "$notice" ]]; then notice="$(printf '%s\n\n%s' "$notice" "$item")"; else notice="$item"; fi
+            fi
+          done
+          if [[ -n "$exists" ]]; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            if [[ -n "$notice" ]]; then
               gh release edit "$RELEASE_TAG" --notes "$(printf '%s\n\n%s' "$notice" "$body")"
             fi
           else

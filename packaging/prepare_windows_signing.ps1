@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 if (-not $env:SONARA_WINDOWS_PFX_BASE64 -or -not $env:SONARA_WINDOWS_PFX_PASSWORD) {
-  Write-Output "Windows signing secrets are absent; this native build will be unsigned and cannot pass the publish gate."
+  Write-Output "::warning::Windows signing secrets are absent; building and publishing an unsigned Windows installer (SmartScreen warns on first run)."
   "SONARA_WINDOWS_SIGNING_CONFIGURED=false" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
   exit 0
 }

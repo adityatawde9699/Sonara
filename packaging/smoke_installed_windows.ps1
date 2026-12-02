@@ -9,9 +9,17 @@ $sentinel = Join-Path $userDataDirectory "uninstall-preservation-check.txt"
 New-Item -ItemType Directory -Force -Path $userDataDirectory | Out-Null
 Set-Content -Path $sentinel -Value "Keep this user data during uninstall."
 
+# Without signing secrets the release is published unsigned on purpose
+# (SONARA_WINDOWS_UNSIGNED=1); every other check still runs.
+$unsigned = $env:SONARA_WINDOWS_UNSIGNED -eq "1"
+function Assert-Signed([string]$Path, [string]$What) {
+  if ($unsigned) { return }
+  $status = (Get-AuthenticodeSignature $Path).Status
+  if ($status -ne "Valid") { throw "$What is not validly signed: $status." }
+}
+
 $installerPath = (Resolve-Path $Installer).Path
-$signature = Get-AuthenticodeSignature $installerPath
-if ($signature.Status -ne "Valid") { throw "Windows installer signature is not valid: $($signature.Status)." }
+Assert-Signed $installerPath "The Windows installer"
 $install = Start-Process -FilePath $installerPath -ArgumentList "/S /D=$installDirectory" -Wait -PassThru
 if ($install.ExitCode -ne 0) { throw "Windows installer returned $($install.ExitCode)." }
 
@@ -19,11 +27,10 @@ $app = Get-ChildItem $installDirectory -Filter "sonara-desktop.exe" -File -Recur
 $runtime = Get-ChildItem $installDirectory -Filter "sonara-runtime.exe" -File -Recurse | Select-Object -First 1
 $tools = Get-ChildItem $installDirectory -Directory -Recurse | Where-Object { $_.Name -eq "tools" -and (Test-Path (Join-Path $_.FullName "bin\tesseract.exe")) } | Select-Object -First 1
 if (-not $app -or -not $runtime -or -not $tools) { throw "The installed application is missing its executable, runtime, or PDF/OCR tools." }
-if ((Get-AuthenticodeSignature $app.FullName).Status -ne "Valid") { throw "Installed Sonara executable is not signed." }
-if ((Get-AuthenticodeSignature $runtime.FullName).Status -ne "Valid") { throw "Bundled Python runtime is not signed." }
+Assert-Signed $app.FullName "The installed Sonara executable"
+Assert-Signed $runtime.FullName "The bundled Python runtime"
 foreach ($name in @("pdftotext.exe", "pdftoppm.exe", "tesseract.exe")) {
-  $tool = Join-Path $tools.FullName "bin\$name"
-  if ((Get-AuthenticodeSignature $tool).Status -ne "Valid") { throw "Bundled native tool $name is not signed." }
+  Assert-Signed (Join-Path $tools.FullName "bin\$name") "The bundled native tool $name"
 }
 
 $smoke = Start-Process -FilePath $app.FullName -ArgumentList "--sonara-smoke-check" -Wait -PassThru
@@ -43,4 +50,5 @@ if (-not $uninstaller) { throw "Installed NSIS uninstaller was not found." }
 $remove = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S" -Wait -PassThru
 if ($remove.ExitCode -ne 0) { throw "Windows uninstaller returned $($remove.ExitCode)." }
 if (-not (Test-Path $sentinel)) { throw "Uninstall unexpectedly removed Sonara user data." }
-Write-Output "Windows clean install, resource discovery, PDF/OCR, code-signature, and uninstall-data checks passed."
+$signing = if ($unsigned) { "unsigned build, signatures not checked" } else { "code signatures" }
+Write-Output "Windows clean install, resource discovery, PDF/OCR, uninstall-data checks passed ($signing)."
