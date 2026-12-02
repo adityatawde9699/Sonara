@@ -1354,11 +1354,16 @@ fn validate_document(path: &Path) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
+/// A run id unique within this process, and across launches by the time.
+/// The counter matters where the clock is coarse: macOS reports microseconds,
+/// so two ids made in the same microsecond would otherwise be equal.
 fn make_job_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    format!("{}-{nanos}", std::process::id())
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("{}-{nanos}-{sequence}", std::process::id())
 }
 
 fn terminate_active(app: &AppHandle, job_id: &str) {
@@ -1698,6 +1703,19 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn job_ids_are_unique_and_valid_run_ids_even_from_many_threads() {
+        let ids: Vec<String> = (0..8)
+            .map(|_| {
+                std::thread::spawn(|| (0..500).map(|_| super::make_job_id()).collect::<Vec<_>>())
+            })
+            .flat_map(|thread| thread.join().unwrap())
+            .collect();
+        let unique: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len());
+        assert!(ids.iter().all(|id| super::storage::valid_run_id(id)));
+    }
+
     #[test]
     fn the_window_may_only_show_sonaras_own_pages() {
         let url = |text: &str| tauri::Url::parse(text).unwrap();
