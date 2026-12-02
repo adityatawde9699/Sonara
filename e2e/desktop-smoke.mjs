@@ -213,7 +213,17 @@ async function main() {
     console.log(`  highlighted: "${spoken.trim()}"`);
     await click("button[aria-label='Listen from paragraph 2']");
     await waitFor("the second passage to be highlighted", async () =>
-      (await run(`return document.querySelector("mark.reader-spoken")?.textContent ?? ""`)).startsWith("The library reopened"));
+      (await run(`return document.querySelector("mark.reader-spoken")?.textContent ?? ""`)).startsWith("The library reopened"))
+      .catch(async (error) => {
+        // Failed once in CI (1 run in 25) with no clue to why: say whether the
+        // click reached the player, which passage it is on, and what is marked.
+        const state = await run(`const audio = document.querySelector("audio");
+          return { time: audio?.currentTime, paused: audio?.paused, error: audio?.error?.code ?? null,
+            src: audio?.currentSrc?.split("/").at(-1), mark: document.querySelector("mark.reader-spoken")?.textContent ?? null,
+            button: Boolean(document.querySelector("button[aria-label='Listen from paragraph 2']")),
+            status: document.querySelector(".player-status, [role='status']")?.textContent?.trim() ?? "" };`);
+        throw new Error(`${error.message}; ${JSON.stringify(state)}`);
+      });
 
     step("highlighting the spoken word as the passage plays");
     // Stock Piper voices report no word alignments, so the times are
