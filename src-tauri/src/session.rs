@@ -786,6 +786,10 @@ fn heading_level(kind_source: &str, text: &str) -> u8 {
     if let Some(level) = kind_source.strip_prefix("docx_heading_style_") {
         return digit(level).unwrap_or(1);
     }
+    // Markdown from reader 2.0 on: the text no longer carries its `#`s.
+    if let Some(level) = kind_source.strip_prefix("md_heading_") {
+        return digit(level).unwrap_or(1);
+    }
     match kind_source {
         "txt_markdown_heading" => {
             let hashes = text.chars().take_while(|c| *c == '#').count();
@@ -844,8 +848,9 @@ pub(crate) fn load_reader_document(
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
             let text = block.get("text")?.as_str()?;
-            // A DOCX table row is narrated as a paragraph; the reader shows it as a row.
-            let shown_kind = if kind_source == "docx_table_row" {
+            // A DOCX or Markdown table row is narrated as a paragraph; the
+            // reader shows it as a row.
+            let shown_kind = if kind_source.ends_with("_table_row") {
                 "table_row"
             } else {
                 kind
@@ -1283,6 +1288,8 @@ mod tests {
         assert_eq!(heading_level("txt_markdown_heading", "######## Deep"), 6);
         assert_eq!(heading_level("txt_setext_heading", "Results\n-------"), 2);
         assert_eq!(heading_level("txt_setext_heading", "Results\n======="), 1);
+        assert_eq!(heading_level("md_heading_3", "Methods"), 3);
+        assert_eq!(heading_level("md_heading_9", "Out of range"), 1);
         assert_eq!(heading_level("relative_line_height", "INTRODUCTION"), 1);
         assert_eq!(heading_level("epub_h9", "Odd"), 1);
     }

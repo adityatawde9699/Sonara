@@ -349,6 +349,132 @@ def _validate_zip_entry_count(archive: zipfile.ZipFile) -> list[str]:
 
 MARKDOWN_EXTRACTOR = "Native Markdown reader"
 MARKDOWN_SUFFIXES = (".md", ".markdown")
+# Inline Markdown whose delimiters are not text. narration.py removes the same
+# delimiters from spoken text, for documents extracted before 2.0 of the reader.
+MARKDOWN_PAIRED = (
+    # Emphasis and code: delete the delimiters, keep the words between them.
+    ("strong", r"(?<![\w*])(\*\*)(?=\S)[^*\n]+?(?<=\S)(\*\*)(?![\w*])"),
+    ("strong", r"(?<![\w_])(__)(?=\S)[^_\n]+?(?<=\S)(__)(?![\w_])"),
+    ("emphasis", r"(?<![\w*])(\*)(?=[^\s*])[^*\n]+?(?<=[^\s*])(\*)(?![\w*])"),
+    ("emphasis", r"(?<![\w_])(_)(?=[^\s_])[^_\n]+?(?<=[^\s_])(_)(?![\w_])"),
+    ("code", r"(`+)(?=[^`\s])[^`\n]+?(?<=[^`\s])(\1)"),
+)
+MARKDOWN_LINK = re.compile(r"(?P<bang>!?)(?P<open>\[)(?P<label>[^\]\n]*)(?P<close>\]\([^)\s]*(?:\s+\"[^\"]*\")?\))")
+_MD_ATX = re.compile(r"^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")
+_MD_SETEXT = re.compile(r"^ {0,3}(=+|-+)[ \t]*$")
+_MD_RULE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_MD_BULLET = re.compile(r"^[ \t]*[-*+][ \t]+(.*)$")
+_MD_ORDERED = re.compile(r"^[ \t]*(\d{1,9}[.)])[ \t]+(.*)$")
+_MD_QUOTE = re.compile(r"^ {0,3}>[ \t]?(.*)$")
+_MD_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_MD_TABLE_ROW = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
+_MD_TABLE_SEPARATOR = re.compile(r"^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+[ \t]*(?::?-+:?[ \t]*)?\|?[ \t]*$")
+_MD_ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
+
+
+def _markdown_inline(text: str) -> str:
+    """Text without inline markup: emphasis and code delimiters, link syntax
+    (a link reads as its text, an image as its alt text), and escapes."""
+    escaped: list[str] = []
+
+    def protect(match: re.Match[str]) -> str:
+        escaped.append(match.group(1))
+        return f"\ue000{len(escaped) - 1}\ue001"
+
+    text = _MD_ESCAPE.sub(protect, text)
+    text = MARKDOWN_LINK.sub(lambda match: match.group("label"), text)
+    for _rule, pattern in MARKDOWN_PAIRED:
+        text = re.sub(pattern, lambda match: match.group(0)[len(match.group(1)):len(match.group(0)) - len(match.group(2))], text)
+    return re.sub("\ue000(\\d+)\ue001", lambda match: escaped[int(match.group(1))], text)
+
+
+def _markdown_blocks(text: str) -> list[tuple[str, str, str]]:
+    """Markdown's block structure as (text, kind, kind_source) blocks.
+
+    Every heading, list item, quote and table row is its own block, whether or
+    not blank lines separate them, and the markup is not part of the text: the
+    reader draws headings and bullets itself, and narration speaks the words.
+    Headings come only from `#` or underline markup. A heading's level is in
+    its kind source (`md_heading_2`), since its text no longer carries `#`s.
+    """
+    blocks: list[tuple[str, str, str]] = []
+    lines: list[str] = []
+    kind = "paragraph"
+    source = "md_paragraph"
+    fence: str | None = None
+
+    def flush() -> None:
+        nonlocal lines, kind, source
+        if lines:
+            joined = "\n".join(lines).strip()
+            if source != "md_code":
+                joined = _markdown_inline(joined).strip()
+            if joined:
+                blocks.append((joined, kind, source))
+        lines, kind, source = [], "paragraph", "md_paragraph"
+
+    def start(new_kind: str, new_source: str, first: str) -> None:
+        nonlocal kind, source
+        flush()
+        kind, source = new_kind, new_source
+        lines.append(first)
+
+    for line in text.split("\n"):
+        if fence is not None:
+            if line.strip().startswith(fence):
+                fence = None
+                flush()
+            else:
+                lines.append(line)
+            continue
+        if opening := _MD_FENCE.match(line):
+            flush()
+            fence = opening.group(1)[0] * len(opening.group(1))
+            kind, source = "paragraph", "md_code"
+            continue
+        if not line.strip():
+            flush()
+            continue
+        if heading := _MD_ATX.match(line):
+            level = len(heading.group(1))
+            start("heading", f"md_heading_{level}", heading.group(2) or "")
+            flush()
+            continue
+        underline = _MD_SETEXT.match(line)
+        if underline and lines and source == "md_paragraph":
+            # "Title\n=====" is a level 1 heading, "Title\n-----" level 2.
+            kind, source = "heading", f"md_heading_{1 if underline.group(1)[0] == '=' else 2}"
+            flush()
+            continue
+        if _MD_RULE.match(line):
+            flush()
+            continue
+        if _MD_TABLE_ROW.match(line):
+            if _MD_TABLE_SEPARATOR.match(line):
+                continue
+            # Split at unescaped pipes; `\|` is a pipe inside a cell.
+            row = re.sub(r"(?<!\\)\|[ \t]*$", "", re.sub(r"^[ \t]*\|", "", line))
+            cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", row)]
+            start("paragraph", "md_table_row", " | ".join(cells))
+            flush()
+            continue
+        if quote := _MD_QUOTE.match(line):
+            if source != "md_quote":
+                start("quote", "md_quote", quote.group(1))
+            else:
+                lines.append(quote.group(1))
+            continue
+        if bullet := _MD_BULLET.match(line):
+            start("list_item", "md_list_marker", bullet.group(1))
+            continue
+        if ordered := _MD_ORDERED.match(line):
+            # The number is part of what the reader shows and hears.
+            start("list_item", "md_ordered_list", f"{ordered.group(1)} {ordered.group(2)}")
+            continue
+        # A paragraph line, or the continuation of a list item or quote.
+        lines.append(line.strip())
+    flush()
+    return blocks
 _TXT_LIST_MARKER = re.compile(r"^(?:[-*+•●▪]|\d{1,3}[.)])\s+")
 _SETEXT_HEADING = re.compile(r"^[^\n]{1,120}\n(?:=+|-+)[ \t]*$")
 _NUMBERED_HEADING = re.compile(r"^(?:(?:chapter|part|section|appendix)\s+\w+|\d+(?:\.\d+)*\.?\s+\S)", re.IGNORECASE)
@@ -404,21 +530,24 @@ def extract_txt_document(txt_path: Path) -> Document:
         decoded_text = raw_bytes.decode("utf-8", errors="replace")
 
     normalized = decoded_text.replace("\r\n", "\n").replace("\r", "\n")
-    raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", normalized) if p.strip()]
+    markdown = txt_path.suffix.lower() in MARKDOWN_SUFFIXES
+    if markdown:
+        blocks_data = _markdown_blocks(normalized)
+    else:
+        raw_paragraphs = [p.strip() for p in re.split(r"\n\s*\n", normalized) if p.strip()]
+        blocks_data = [(para, *_classify_text_paragraph(para)) for para in raw_paragraphs]
 
-    if not raw_paragraphs:
+    if not blocks_data:
         raise ValueError(f"No readable text was found in text file: {txt_path.name}")
-
-    blocks_data = [(para, *_classify_text_paragraph(para)) for para in raw_paragraphs]
 
     source_sha256 = compute_file_sha256(txt_path)
     return _build_virtual_paged_document(
         blocks_data=blocks_data,
         source_name=txt_path.name,
         source_sha256=source_sha256,
-        # Narration strips Markdown markup from spoken text for this extractor.
-        extractor=MARKDOWN_EXTRACTOR if txt_path.suffix.lower() in MARKDOWN_SUFFIXES else "Native TXT reader",
-        extractor_version="1.0",
+        extractor=MARKDOWN_EXTRACTOR if markdown else "Native TXT reader",
+        # 2.0: Markdown blocks follow its block structure, without markup.
+        extractor_version="2.0" if markdown else "1.0",
     )
 
 

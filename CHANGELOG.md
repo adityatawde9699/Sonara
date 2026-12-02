@@ -2,6 +2,12 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
+## Unreleased
+
+### Fixed
+
+- Markdown documents are read by their Markdown structure. The reading view showed the markup: `#` before headings, a list whose items had no blank lines between them as one line with its dashes, `**` and link syntax. A title-cased line such as a byline could become a heading. Now each heading, list item, quote and table row is its own passage, headings come only from `#` or underlines, and the text is shown and spoken without markup. Plain text files are unchanged.
+
 ## v2.2.0 - 2026-12-03
 
 Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); see docs/DESKTOP_INTEGRATION.md for what has not run yet.

@@ -9,7 +9,7 @@ from datetime import date
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 
-from document import MARKDOWN_EXTRACTOR, Document, DocumentBlock, ExtractionNote
+from document import MARKDOWN_EXTRACTOR, MARKDOWN_LINK, MARKDOWN_PAIRED, Document, DocumentBlock, ExtractionNote
 
 
 NARRATION_SCHEMA_VERSION = 1
@@ -605,14 +605,7 @@ _MARKDOWN_MARKER_RULES = (
     ("quote_marker", r"^>[ \t]?", 0, ""),
     ("horizontal_rule", r"^(?:[*_-][ \t]*){3,}$", 0, "—"),
 )
-_MARKDOWN_PAIRED = (
-    # Emphasis and code: delete the delimiters, keep the words between them.
-    ("strong", r"(?<![\w*])(\*\*)(?=\S)[^*\n]+?(?<=\S)(\*\*)(?![\w*])"),
-    ("strong", r"(?<![\w_])(__)(?=\S)[^_\n]+?(?<=\S)(__)(?![\w_])"),
-    ("emphasis", r"(?<![\w*])(\*)(?=[^\s*])[^*\n]+?(?<=[^\s*])(\*)(?![\w*])"),
-    ("emphasis", r"(?<![\w_])(_)(?=[^\s_])[^_\n]+?(?<=[^\s_])(_)(?![\w_])"),
-    ("code", r"(`+)(?=[^`\s])[^`\n]+?(?<=[^`\s])(\1)"),
-)
+_MARKDOWN_PAIRED = MARKDOWN_PAIRED
 
 
 def _markdown_spoken_rules(text: str) -> list[tuple[int, int, str, str, str, str]]:
@@ -634,7 +627,7 @@ def _markdown_spoken_rules(text: str) -> list[tuple[int, int, str, str, str, str
         for match in re.finditer(pattern, text):
             add(rule, match.start(1), match.end(1), "")
             add(rule, match.start(2), match.end(2), "")
-    for match in re.finditer(r"(?P<bang>!?)(?P<open>\[)(?P<label>[^\]\n]*)(?P<close>\]\([^)\s]*(?:\s+\"[^\"]*\")?\))", text):
+    for match in MARKDOWN_LINK.finditer(text):
         rule = "image" if match.group("bang") else "link"
         add(rule, match.start(), match.end("open"), "")
         add(rule, match.start("close"), match.end("close"), "")

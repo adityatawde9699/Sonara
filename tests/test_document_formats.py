@@ -370,6 +370,57 @@ class ParserGapTests(unittest.TestCase):
         self.assertEqual(doc.extractor, "Native Markdown reader")
         self.assertEqual(self._txt("Body.").extractor, "Native TXT reader")
 
+    def test_markdown_blocks_follow_markdown_structure_without_markup(self):
+        doc = self._txt(
+            "# The Elements of Style\n"
+            "William Strunk Jr., 1918\n\n"
+            "## Rules ##\n"
+            "Thus write:\n"
+            "- Charles's friend\n"
+            "* Burns's poems\n"
+            "+ the witch's **malice**\n"
+            "  continued on the next line\n\n"
+            "1. First [step](https://example.com)\n"
+            "2) Second `step`\n\n"
+            "> A quote that\n"
+            "> runs on.\n\n"
+            "Underlined\n"
+            "----------\n\n"
+            "| Name | Value |\n|---|---:|\n| a | b |\n\n"
+            "***\n\n"
+            "```\n# not a heading\n```\n"
+            "Escaped \\*stars\\* and snake_case stay.\n",
+            name="style.md",
+        )
+        self.assertEqual([(block.text, block.kind, block.kind_source) for block in doc.blocks], [
+            ("The Elements of Style", "heading", "md_heading_1"),
+            # A title-cased line is a heading only if Markdown says so.
+            ("William Strunk Jr., 1918", "paragraph", "md_paragraph"),
+            ("Rules", "heading", "md_heading_2"),
+            ("Thus write:", "paragraph", "md_paragraph"),
+            ("Charles's friend", "list_item", "md_list_marker"),
+            ("Burns's poems", "list_item", "md_list_marker"),
+            ("the witch's malice\ncontinued on the next line", "list_item", "md_list_marker"),
+            ("1. First step", "list_item", "md_ordered_list"),
+            ("2) Second step", "list_item", "md_ordered_list"),
+            ("A quote that\nruns on.", "quote", "md_quote"),
+            ("Underlined", "heading", "md_heading_2"),
+            ("Name | Value", "paragraph", "md_table_row"),
+            ("a | b", "paragraph", "md_table_row"),
+            ("# not a heading", "paragraph", "md_code"),
+            ("Escaped *stars* and snake_case stay.", "paragraph", "md_paragraph"),
+        ])
+        self.assertEqual(doc.extractor_version, "2.0")
+
+    def test_markdown_without_text_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self._txt("---\n\n***\n", name="empty.md")
+
+    def test_plain_text_keeps_its_paragraph_rules(self):
+        doc = self._txt("# Not markup in a text file\nstill the same paragraph")
+        self.assertEqual(len(doc.blocks), 1)
+        self.assertEqual(doc.blocks[0].text, "# Not markup in a text file\nstill the same paragraph")
+
 
 if __name__ == "__main__":
     unittest.main()
