@@ -1,8 +1,8 @@
 # Sonara
 
-Sonara is a local document-to-speech reader with a Python CLI and a Tauri 2 desktop app featuring an accessible React + TypeScript interface. The desktop app and CLI extract PDF, plain text (`.txt`/`.text`), Markdown (`.md`), Word (`.docx`), and e-book (`.epub`) files, then generate mapped WAV chunks with a local Piper TTS worker. Native document selection, speech synthesis lifecycle, real-time chunk progress, audio playback, passage navigation, speed adjustment, keyboard shortcuts, document history, and Rust-owned reading progress are implemented.
+Sonara reads documents aloud on your own computer. Open a PDF (scanned ones too), EPUB, Word document, Markdown or text file, and Sonara speaks it with a local Piper or Kokoro voice, highlighting the passage and word as it goes. It is a desktop app for Linux, macOS and Windows (Tauri 2, Rust, React and TypeScript) with a Python speech pipeline, and it also has a command-line reader. Documents, speech and your library stay on the device. Only the optional assistant can send text elsewhere, and only to a provider you configure.
 
-> **Project status:** Sonara is an actively developed prototype. Tags `v1.0.0` and `v1.0.1` exist as GitHub releases, but neither has installer assets: the release workflow has not yet completed a run. Native installers are configured for Linux and macOS first; Windows packaging is blocked (see [Release process](docs/RELEASE_PROCESS.md)). Sonara-authored source code and documentation in this repository are licensed under [GPL-3.0-only](LICENSE). Third-party dependencies, runtimes, models, fonts, and media retain their own licenses.
+> **Status:** the current release is **v2.2.0**. Installers for Linux x86_64 (`.deb` and AppImage) and macOS Apple Silicon (`.dmg`) have been published since v2.0.1. From v2.2.0 the release workflow also builds an unsigned Windows x86_64 installer. Sonara is used and verified on Ubuntu (GNOME, Wayland). The macOS and Windows builds pass their automated install checks, but nobody has yet run the app on them: see [the acceptance report](docs/ACCEPTANCE.md). Sonara's own code and documentation are licensed under [GPL-3.0-only](LICENSE); third-party components, voices and models keep their own licences.
 
 ## Screenshots
 
@@ -19,20 +19,48 @@ These are captures of the current application, not marketing mockups:
 ## Documentation
 
 - [Documentation index](docs/README.md)
+- [Desktop integration and what has been verified](docs/DESKTOP_INTEGRATION.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Development setup](docs/DEVELOPMENT.md)
-- [Build status and prerequisites](docs/BUILDING.md)
-- [Configuration](docs/CONFIGURATION.md)
-- [Testing and current evidence](docs/TESTING.md)
+- [Building and packaging](docs/BUILDING.md)
+- [Configuration and data locations](docs/CONFIGURATION.md)
 - [Privacy and data handling](docs/PRIVACY.md)
+- [Voice and model licences](docs/MODEL_LICENSES.md)
 - [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Release process](docs/RELEASE_PROCESS.md)
-- [Contribution guide](CONTRIBUTING.md)
-- [Security policy](SECURITY.md)
+- [Testing](docs/TESTING.md) and [release process](docs/RELEASE_PROCESS.md)
+- [Contribution guide](CONTRIBUTING.md) and [security policy](SECURITY.md)
+
+## Install
+
+Download the installer for your system from the [latest release](https://github.com/adityatawde9699/Sonara/releases/latest):
+
+| System | File | Notes |
+|---|---|---|
+| Ubuntu 24.04 or newer, Debian-based | `Sonara-linux-x86_64.deb` | Installs its few dependencies (WebKitGTK 4.1, GTK 3, AppIndicator for the tray) through apt. |
+| Other Linux x86_64 | `Sonara-linux-x86_64.AppImage` | Make it executable and run it. |
+| macOS on Apple Silicon | `Sonara-macos-aarch64.dmg` | Not notarized: macOS blocks the first launch. Open it once from System Settings → Privacy & Security → Open Anyway, or run `xattr -dr com.apple.quarantine /Applications/Sonara.app`. Intel Macs are not built. |
+| Windows 10 and 11, x86_64 | `Sonara-windows-x86_64-setup.exe` | Not code-signed: SmartScreen shows "Windows protected your PC". Choose More info → Run anyway. |
+
+Each release includes `SHA256SUMS-*.txt` checksums, a CycloneDX SBOM for each platform, and a build-provenance attestation for every file. To check a download, run `gh attestation verify <file> --repo adityatawde9699/Sonara`.
+
+Installers bundle everything Sonara runs: a frozen Python runtime with Piper, Kokoro's runtime, Poppler and Tesseract (English) for PDFs and scanned pages. They ship **without voices**. On first use, open Settings → Speech models and download a voice: John is the default, and Bryce and Kokoro are also offered. Each file is checked against a pinned SHA-256 before it is installed, and each model's terms are shown before you download it ([model licences](docs/MODEL_LICENSES.md)).
+
+Upgrading over an older version keeps your library, reading positions and settings, and uninstalling leaves them in place. They live in Sonara's data folder: `~/.local/share/com.sonara.reader` on Linux, `~/Library/Application Support/com.sonara.reader` on macOS, and `%LOCALAPPDATA%\com.sonara.reader` on Windows. Sonara has no automatic updater: install a new version over the old one.
+
+## Using Sonara
+
+- **Open a document** with the Open button, by dropping it on the window, with Open With in your file manager, or from the command line (`sonara-desktop file.pdf`). Opening a second document while Sonara runs hands it to the running window.
+- **Listening starts after the first passage** while the rest is prepared. Play, pause, seek, skip between passages, and change speed (0.7× to 1.5×). Your place in each document is saved.
+- **The reading view** shows headings, lists, quotes and tables, with a Contents outline (Alt+↓ and Alt+↑ move between headings), search, and adjustable text size. PDFs are read page by page, and can be shown as the original pages with the passage being read outlined. Click a paragraph, on the text or the page, to listen from there. Word highlighting uses the voice's own timing where the voice reports it. For the stock Piper voices and Kokoro the timing is estimated, so it is off until you turn it on.
+- **Preview narration** shows the original text next to what will be spoken (expanded abbreviations, numbers and units) before you start.
+- **The library** keeps prepared documents, with search and favourites, and reopens them.
+- **Desktop integration:** a tray icon with playback controls, notifications when speech is ready (only while Sonara is in the background), the system's media controls (MPRIS on Linux), and file associations. Optional, and off by default: close to tray, global shortcuts (Ctrl+Alt+P play/pause, Ctrl+Alt+. and Ctrl+Alt+, next and previous passage, Ctrl+Alt+S show or hide, Ctrl+Alt+O open, Ctrl+Alt+F search; on Wayland the desktop asks you to confirm them), and launch at login. Reading pauses when headphones disconnect or the computer goes to sleep (sleep on Linux only).
+- **The assistant** (optional) answers questions about the open document and summarises it, citing the passages it used. It can run on the device (llama.cpp, embedded or as a server Sonara manages, or Ollama) or use a remote OpenAI-compatible provider, and it says which before you ask.
+- **Settings** has voices and speech models, speed presets, spoken-text adjustments, resource profiles, storage (clear the audio and assistant caches), memory use (Linux), and the desktop options above.
 
 ## System requirements
 
-From the measurements in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (2026-11-29). Linux x86_64 and macOS on Apple Silicon; Apple Silicon has not been measured yet.
+From the measurements in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (2026-11-29). Measured on Linux x86_64; macOS on Apple Silicon and Windows have not been measured yet.
 
 | | Minimum | Recommended |
 |---|---|---|
@@ -42,16 +70,18 @@ From the measurements in [docs/BENCHMARKS.md](docs/BENCHMARKS.md) (2026-11-29). 
 
 On two CPUs' worth of time with 4 GB, Piper makes speech 2.3 times faster than it is read and never makes you wait; Kokoro keeps up only just and pauses briefly now and then. The assistant is optional: a remote provider needs no extra memory, and `llama-server` with a 3B model uses about 4 GB.
 
-## Prerequisites
+## Running from source
 
-- Python with versions matching the available `piper-tts` and ONNX Runtime wheels. Python 3.14.4 is the environment tested for this baseline; other Python versions are not verified here.
-- Poppler's `pdftotext` command. On Debian/Ubuntu: `sudo apt install poppler-utils`; verify with `pdftotext -v`.
-- The local Piper voice model and adjacent JSON configuration in `models/piper/` (or an explicitly installed voice in another data directory). See [the model record](models/piper/README.md).
-- For the desktop application: Rust stable/Cargo, GTK 3, WebKitGTK 4.1 development packages, Zenity or Kdialog for Linux's native document picker, and `gstreamer1.0-plugins-bad` for WebKitGTK media decoding. Rust crates are pinned and locked in `src-tauri/Cargo.lock`.
+### Prerequisites
 
-## Environment setup
+- Python 3.12 or 3.14 (CI tests both), matching the available `piper-tts` and ONNX Runtime wheels. Release runtimes are frozen with Python 3.12.
+- Poppler's `pdftotext` (and `pdftoppm` with Tesseract for scanned PDFs). On Debian/Ubuntu: `sudo apt install poppler-utils tesseract-ocr`.
+- A Piper voice and its JSON configuration in `models/piper/`, or one downloaded from Settings → Speech models. See [the model record](models/piper/README.md).
+- For the desktop app: Node.js 24, Rust stable, and Tauri's system libraries (on Linux, GTK 3, WebKitGTK 4.1 and `libayatana-appindicator3`; see [BUILDING.md](docs/BUILDING.md)). Linux's file picker uses Zenity or KDialog, and WebKitGTK needs `gstreamer1.0-plugins-bad` to play audio.
 
-Create an isolated environment and install the declared default Python dependencies:
+### Environment setup
+
+Create an isolated environment and install the declared Python dependencies:
 
 ```sh
 python3 -m venv .venv
@@ -59,7 +89,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip check
 ```
 
-The app requires system Poppler separately; it is not a Python package. Installers ship without voice models. In the desktop app, Settings → Speech models downloads the supported Piper voices and Kokoro on request, over HTTPS, and installs a file only after its pinned SHA-256 matches (see [privacy](docs/PRIVACY.md#model-downloads)). Nothing is downloaded without that button press. For other voices, use Piper's documented voice acquisition workflow, review its model card and terms, and verify the provenance before using or redistributing it.
+Nothing is downloaded without your say. Voices come from Settings → Speech models, or by hand through Piper's voice instructions: check each model card and its terms before using or redistributing a voice.
 
 ## Read a Document
 
@@ -80,17 +110,11 @@ By default, the Python worker leaves Piper's `noise_scale` and `noise_w_scale` u
 
 The narration planner preserves source text and source offsets while creating a separate spoken-text layer. English rules fix readings the voice would otherwise get wrong. These cover titles and reference abbreviations ("Dr.", "Fig. 3", "pp. 10–12"), units, currency, years and decades in context, times, fractions, Roman numerals after words such as "Chapter", and a small lexicon of technical terms. ISO dates and numeric bracket citations remain unchanged unless enabled with `--expand-dates` or `--expand-citations`. In the desktop app, use **Preview narration** on a selected document to review the original and spoken versions before starting synthesis.
 
-## Desktop application
+## Desktop application internals
 
-The desktop application is a single-window Tauri 2 app with an accessible React + TypeScript frontend in `ui-react/`. It uses native file picking (Zenity with Kdialog fallback on Linux, AppleScript on macOS, PowerShell on Windows), starts the local Python Piper synthesis pipeline with real-time passage progress events, and stores generated audio plus versioned progress under Tauri's per-user local application data directory. For WebView media playback, Rust starts an ephemeral loopback HTTP listener bound only to `127.0.0.1`; a random per-launch token, exact Host check, active document hash/index, and canonical chunk-directory check restrict it strictly to generated passage WAVs. Byte ranges support seamless seeking. The frontend receives no arbitrary filesystem access.
+The desktop app is a Tauri 2 shell (`src-tauri/`) around a React and TypeScript interface (`ui-react/`). Rust owns the window, the native file picker, the Python workers' lifetimes, the library and reading positions, and the desktop integration (tray, notifications, shortcuts, single instance). The interface reaches only Sonara's own commands, and only from Sonara's own pages. It has no filesystem access, and documents are named by hash, never by path. Generated passages are played through a loopback HTTP listener on `127.0.0.1`, guarded by a per-launch token, and limited to the open session's audio. See [Architecture](docs/ARCHITECTURE.md) and [Desktop integration](docs/DESKTOP_INTEGRATION.md).
 
-The desktop app accepts **PDF, TXT/TEXT, Markdown (`.md`), Word (`.docx`), and EPUB** documents. Extraction and speech generation run locally with the Python document adapters and Piper.
-
-Piper is the default, locally exercised engine. An optional Kokoro ONNX adapter is also implemented and exposed in the CLI and desktop UI, but it requires a separate compatible Python environment and model assets; Sonara does not download those assets automatically. The current development host has a Kokoro setup, but desktop playback and cross-platform packaging have not been verified. See [Kokoro setup](docs/KOKORO_SETUP.md) and the [roadmap evaluation status](docs/ROADMAP.md).
-
-Kokoro voices cover US and British English, Spanish, French, Hindi, Italian, Brazilian Portuguese and (experimental) Mandarin; the chosen voice sets the language. Japanese Kokoro voices are not offered. English normalization rules (dates, units, abbreviations) apply only to English voices; other languages are spoken as written.
-
-When a prepared desktop session is active, the reading view shows its locally extracted text and highlights the passage being spoken. It follows playback across pages until you turn a page yourself. Each paragraph has a button that starts listening there. Highlighting is per passage (a sentence or a few sentences), not per word, because neither engine reports word timings to Sonara. The view also has in-document search and adjustable text size. It does not reproduce the original page layout or offer heading navigation.
+Piper is the default engine. Kokoro is optional: installers include its runtime and Settings downloads its model, while a source checkout needs the separate setup in [Kokoro setup](docs/KOKORO_SETUP.md). Kokoro voices cover US and British English, Spanish, French, Hindi, Italian, Brazilian Portuguese and (experimental) Mandarin; the chosen voice sets the language. English normalization rules (dates, units, abbreviations) apply only to English voices; other languages are spoken as written.
 
 ### Run the desktop app
 
@@ -128,10 +152,10 @@ In **Settings → AI Assistant**, choose **llama.cpp embedded**, browse to a rea
 
 The **llama.cpp server** provider talks to an OpenAI-compatible `llama-server` over loopback HTTP. Sonara can run that server for you with the GGUF you choose ("Let Sonara run llama-server" in Settings); `llama-server` itself is not bundled. Assistant answers cite the passages they use, and each citation opens the reading view at that passage. Existing `llama_cpp` settings are not migrated to embedded mode. Embedded chat does not assume that its generation model provides embeddings: without vector retrieval configured, Sonara passes a bounded document excerpt directly to the model. No model weights are downloaded or bundled; review model and runtime licenses before redistribution. The optional native binding and app bundle have not been validated across Windows, macOS, and Linux.
 
-## Performance Benchmarks & Packaging
+## Performance and packaging
 
-- **Performance Benchmarks**: See [Benchmark Report](docs/BENCHMARKS.md) for multi-voice latency, Time to First Audio (TTFA), and Real-Time Factor (RTF) figures on CPU execution.
-- **Packaging:** `.github/workflows/package.yml` builds, smoke-tests and publishes the installers: Linux `.deb` and AppImage, and a macOS Apple Silicon `.dmg`, each with an SBOM, since v2.0.1. Windows installers are not built yet. See [Packaging notes](docs/PACKAGING.md) and [Release process](docs/RELEASE_PROCESS.md).
+- **Benchmarks:** [the benchmark report](docs/BENCHMARKS.md) has time to first audio, real-time factor and memory figures on CPU.
+- **Packaging:** `.github/workflows/package.yml` builds, install-checks on clean runners, and publishes the installers with SBOMs, checksums and provenance attestations. See [Packaging](docs/PACKAGING.md) and [Release process](docs/RELEASE_PROCESS.md).
 
 ```sh
 # Benchmark single voice
@@ -163,23 +187,19 @@ The opt-in integration suite generates its own PDFs and compares structured Popp
 SONARA_RUN_INTEGRATION=1 .venv/bin/python -m unittest discover -s tests -p 'test_integration_*.py' -v
 ```
 
-See [testing instructions and current evidence](docs/TESTING.md). Node.js syntax-checks the generated player script when available, but this is not browser playback verification.
+The WebDriver tests in `e2e/` drive the real desktop app (opening documents, speech, media controls, crash recovery); CI runs them in its end-to-end job. See [testing instructions and current evidence](docs/TESTING.md) and [the acceptance report](docs/ACCEPTANCE.md).
 
 ## Current limitations
 
-- Searchable PDF text is extracted directly via Poppler. Scanned PDFs are supported via pluggable Tesseract OCR (`ocr.py`) with `pdftoppm` rendering, coordinate translation, and disk caching when `tesseract-ocr` is installed on the host system.
-- The canonical extracted representation retains page, block, and bounding-box locations. Headings/list labels are visual/text heuristics; tables remain text blocks, and complex columns can require review. A machine-readable document schema exists in code but is not yet a persisted UI format.
-- Narration boundaries are deterministic heuristics with a finite English abbreviation list. Equations, citations, code, unusual abbreviations, and non-English punctuation may need review.
-- Date and numeric citation expansions are opt-in; the current English abbreviation/unit rules are conservative and do not alter source documents. A preview is available in the desktop interface and with `sonara.py read --preview`.
-- The CLI synthesizes and exports audio only; listening, seeking, speed and saved progress are in the desktop app.
-- Piper advertises speed control only. It does not provide the current adapter with emotion or phrase-emphasis controls, diarization, or GPU selection. The explicit executable override remains one-shot.
-- Optional WAV caching is enabled by the default CLI, with LRU cleanup of inactive content-addressed WAVs at a 512 MiB budget; entries for the active synthesis plan are protected and can temporarily exceed it.
-- A blinded listening-pack generator is available as `.venv/bin/python listening_eval.py --voice en_US-john-medium --output-dir /tmp/sonara-listening-evaluation`. It generates randomized, RMS-level-matched samples for voice-default/less/more variation and separates participant sheets from the facilitator key. A pack was generated successfully, but no human listening result is claimed until participants rate the samples.
-- The Tauri UI has compiled but has not been opened interactively here: GTK initialization fails because this environment has no usable display. Historical performance benchmark results are documented separately; they are not human listening results.
-- The installed model and config have recorded hashes and upstream revision; runtime, model, phonemizer, and application licensing must be assessed separately before distribution.
-- Tags `v1.0.0` and `v1.0.1` exist but their GitHub releases have no installer assets. Build and test evidence is recorded in [docs/TESTING.md](docs/TESTING.md); see the dated entries there for environment-specific limitations.
-
-Installers for Linux x86_64 and macOS Apple Silicon are published with each release; Windows is not released yet. See [the roadmap](docs/ROADMAP.md) for the staged plan.
+- **Platforms.** Only Linux (Ubuntu, GNOME, Wayland) has been used and verified. The macOS and Windows apps pass automated install checks but have not been run by a person. Trays other than GNOME's AppIndicator extension are untested. See [ACCEPTANCE.md](docs/ACCEPTANCE.md).
+- **Signing.** The macOS app is not notarized and the Windows installer is not code-signed, so both warn on first launch (see [Install](#install)). There is no automatic updater and no Intel Mac build.
+- **Linux-only parts.** Pausing before sleep, Settings → Memory, and the free-memory check before loading a local assistant model.
+- **Document structure.** Headings, lists and tables are recognised heuristically from the text and layout. Complex columns can be read out of order, and Sonara adds a review note when it detects side-by-side regions. OCR is English only.
+- **Narration rules** are deterministic and English-focused, with a finite abbreviation list. Equations, citations, code and unusual abbreviations may need review in the narration preview. Date and numeric citation expansion is opt-in.
+- **Word timing** is estimated for the stock Piper voices and Kokoro; only voices exported with alignment output report real word timing. Piper exposes speed only: no emotion, emphasis or pitch control.
+- **The CLI** generates audio and its mapping but has no player; listening, highlighting and saved progress are in the desktop app.
+- **Listening quality** has not been rated by listeners. `listening_eval.py` builds a blinded listening pack, but no results are claimed. Non-English Kokoro voices have not been reviewed by speakers of those languages.
+- **Ryan and Lessac** (non-commercial voices) are no longer offered. Installed copies keep working, labelled non-commercial.
 
 ## License status
 
@@ -193,5 +213,3 @@ Sonara-authored source code and documentation in this repository are licensed un
 - [Security reporting](SECURITY.md)
 - [Marketing site and GitHub Pages deployment](site/README.md)
 - [Repository](https://github.com/adityatawde9699/Sonara)
-
-No release download link is shown because no installer has been published yet.
