@@ -2,7 +2,7 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
-## Unreleased
+## v2.2.0 - 2026-12-03
 
 Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); see docs/DESKTOP_INTEGRATION.md for what has not run yet.
 
@@ -27,7 +27,8 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 
 - John is the default voice, and Ryan and Lessac are no longer offered for download: their training data is licensed for non-commercial use only (docs/MODEL_LICENSES.md). An installed Ryan or Lessac keeps working and is labelled non-commercial.
 
-- Windows installers bundle Tesseract 5.5.5 (from pinned MSYS2 packages) instead of 5.5.3, which has security advisories. This removes the blocker on Windows releases; they still need the signing certificate.
+- Windows installers bundle Tesseract 5.5.5 (from pinned MSYS2 packages) instead of 5.5.3, which has security advisories. This removes the blocker on Windows releases.
+- Windows installers are published again, unsigned for now: SmartScreen warns on first run (choose More info → Run anyway). The release notes say how to verify the download. The Windows app has passed the automated install check but has not yet been tried by a person.
 
 - Preparing a long document costs the same per passage at the end as at the start: progress is appended to a log instead of rewriting the whole manifest after each passage (17 GB of writes for a 3,000-passage book before).
 - The Piper voice worker no longer grows while it works (about 590 MiB, against 850 MiB and rising after 300 passages).
