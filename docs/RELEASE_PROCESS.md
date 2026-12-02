@@ -21,18 +21,18 @@ Do not delete or replace an existing release tag to retry a failed build. Correc
 
 ## Signing, notarization, and release gate
 
-Add these GitHub Actions repository secrets before pushing a release tag:
+These GitHub Actions repository secrets are optional; without them the platform's build is published unsigned, with a notice in the release notes:
 
-- `SONARA_WINDOWS_PFX_BASE64`: base64 encoded Windows Authenticode PFX certificate.
+- `SONARA_WINDOWS_PFX_BASE64`: base64 encoded Windows Authenticode PFX certificate. Certificate authorities no longer issue exportable keys, so a hosted service (SignPath Foundation, Certum, Azure Trusted Signing) would replace this step when Windows signing is added.
 - `SONARA_WINDOWS_PFX_PASSWORD`: PFX password.
 - `APPLE_CERTIFICATE`: base64 encoded Developer ID Application certificate in `.p12` format.
 - `APPLE_CERTIFICATE_PASSWORD`: `.p12` password.
 - `APPLE_SIGNING_IDENTITY`: Developer ID Application identity name.
 - `APPLE_ID`, `APPLE_PASSWORD`, and `APPLE_TEAM_ID`: Apple notarization credentials (use an app-specific password).
 
-The Windows job signs the frozen Python runtime and staged native tools, and Tauri signs the app and NSIS installer. With the Apple secrets, Tauri signs and notarizes the macOS app and disk image; without them the macOS image is ad hoc signed and published unnotarized, with a notice in the release notes. The release job refuses publication if the Windows secrets are absent for a Windows target, or if the Apple secrets are only partly set. No signed/notarized release or successful clean-runner execution has been observed yet.
+With the Windows secrets, the Windows job signs the frozen Python runtime and staged native tools, and Tauri signs the app and NSIS installer; without them the installer is published unsigned, the install check skips its signature checks, and the release notes tell users how to get past SmartScreen and verify the download (checksums, `gh attestation verify`). With the Apple secrets, Tauri signs and notarizes the macOS app and disk image; without them the macOS image is ad hoc signed and published unnotarized, with a notice in the release notes. The release job refuses publication if the Windows certificate is set without its password, or if the Apple secrets are only partly set. No signed/notarized release or successful clean-runner execution has been observed yet.
 
-Tag pushes and manual runs default to the `unix` target (Linux plus macOS Apple Silicon), because a Windows target cannot publish without the Windows signing secrets. With them configured, use `target=all`. `workflow_dispatch` requires an existing tag and builds that tag's commit. Reruns overwrite assets (`--clobber`) and write a per-target `SHA256SUMS-<target>.txt`.
+Tag pushes and manual runs default to the `unix` target (Linux plus macOS Apple Silicon). Use `target=all` to add the Windows installer (or `target=windows` to add it to an existing release); it has passed its clean-runner install check but has not yet been run by a person on Windows. `workflow_dispatch` requires an existing tag and builds that tag's commit. Reruns overwrite assets (`--clobber`) and write a per-target `SHA256SUMS-<target>.txt`.
 
 Windows Poppler is pinned and hash-checked. Windows Tesseract (5.5.5) and its DLLs come from MSYS2 packages pinned in `packaging/windows-tesseract.lock.json`; see `packaging/THIRD_PARTY_RUNTIME.md`. Before a release, run `python packaging/windows_tesseract_lock.py --check` to see whether MSYS2 has moved on, and if it has, regenerate the lock and review its diff. SBOMs are generated (`packaging/generate_sbom.py`), and the Rust crate licences are inventoried and checked (`packaging/rust_licenses.py`).
 

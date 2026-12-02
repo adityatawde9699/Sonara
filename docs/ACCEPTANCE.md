@@ -53,7 +53,7 @@ The first CI runs there failed only on Linux-only test fixtures and an unused im
 
 Known and not fixed in this work:
 
-- **Windows releases need a code-signing service.** The workflow expects a `.pfx`, which certificate authorities no longer issue; SignPath Foundation (free for open source), Certum, or Azure Trusted Signing would replace it. Until then a Windows target cannot publish.
+- **Windows installers are unsigned** (decision of 2026-12-03), so SmartScreen warns on first run; the release notes explain how to continue and how to verify the download. Signing would need a hosted service (SignPath Foundation, Certum, or Azure Trusted Signing), since certificate authorities no longer issue `.pfx` keys.
 - **macOS builds are ad hoc signed** and not notarized without an Apple Developer ID, so Gatekeeper warns on first open. Intel Macs are not built.
 - **Pausing before sleep, Settings → Memory, and the memory check before loading a local model are Linux only.** On Windows and macOS, playback is not paused before sleep and the Memory section says it is not available.
 - **No automatic updates.** Deliberately, until a signing-key plan exists (`docs/RELEASE_PROCESS.md`, "Updates"). Users reinstall over the old version; their data is kept.
