@@ -4,13 +4,13 @@ Sonara processes user-selected documents and runs local native components. Pleas
 
 ## Reporting
 
-The repository's private vulnerability reporting setting has not been verified, and no maintainer security email is published. If GitHub displays **Report a vulnerability** for this repository, use that private channel. Otherwise, contact a maintainer privately through a channel already published by the repository owner before sharing exploit details. Do not place sensitive or exploitable details in a public issue.
+GitHub's private vulnerability reporting is not enabled for this repository yet (checked 2026-12-03), and no security email is published. Until it is, contact the maintainer privately through a channel the repository owner has published, and share no exploit details in a public issue. If GitHub shows **Report a vulnerability** on the Security tab, use that.
 
 Include the affected commit or version, operating system, component, impact, reproduction steps, and any safe proof of concept. Remove personal data, document contents, and credentials.
 
 ## Supported versions
 
-Tags `v1.0.0` and `v1.0.1` exist, but no installers have been published and no support window is defined. Until a release policy is adopted, reports should identify the exact commit or tag tested.
+Only the latest release (currently v2.2.0, from the [releases page](https://github.com/adityatawde9699/Sonara/releases)) receives fixes; there is no longer-term support window. Upgrade before reporting if you can, and name the exact version or commit you tested.
 
 ## Maintainer action
 

@@ -46,10 +46,11 @@ Every IPC command, process, file, network and storage boundary of the desktop ap
 
 - Archive parsing remains resource intensive within the stated bounds. The compressed-size limit does not establish a hard process-memory ceiling; malformed or adversarial files should continue to be tested.
 - Poppler and optional OCR process files selected by the user. Keep time, input, output, and diagnostic bounds when modifying these adapters.
-- Native models, third-party runtimes, Python wheels, Rust crates, and system packages require a separate versioned license/notice inventory before distribution. No complete third-party license audit has been performed here.
-- No online vulnerability advisory scan was run. Lockfiles are present, but that alone does not establish dependency safety.
-- npm and Cargo have lockfiles; `requirements.txt` pins direct Python dependencies but does not lock all transitive versions. Repeatable Python environments and full dependency audits remain open work.
-- No private vulnerability intake was verified. See root [SECURITY.md](../SECURITY.md); maintainers should enable GitHub private reporting or publish a monitored private channel.
+- Licences are inventoried, not legally reviewed. Each release carries a CycloneDX SBOM (npm, Python and, on Windows, MSYS2 packages); Rust crate licences are checked by `packaging/rust_licenses.py` ([THIRD_PARTY_RUST.md](THIRD_PARTY_RUST.md)); bundled tools are listed in `packaging/THIRD_PARTY_RUNTIME.md`; and voice and model terms are in [MODEL_LICENSES.md](MODEL_LICENSES.md).
+- CI audits dependencies on every change: `npm audit`, `pip-audit` over every requirements file, and `cargo audit` over `Cargo.lock`, with no advisory ignored. An audit is only as current as its advisory databases.
+- npm and Cargo have lockfiles. The Python requirements files pin each package Sonara asks for, but not every transitive version or hash, so two runtime builds can differ in an unpinned dependency.
+- There is no private vulnerability intake: GitHub's private reporting is not enabled (checked 2026-12-03). See root [SECURITY.md](../SECURITY.md); the maintainer should enable it or publish a monitored private channel.
+- Installers are not notarized (macOS) or code-signed (Windows). Their integrity rests on HTTPS downloads from GitHub, the published checksums, and build-provenance attestations (`gh attestation verify`).
 - Sonara's original project code and documentation carry GPL-3.0-only. This does not resolve distribution rights for runtimes, models, native tools, or media assets; those need a separate review.
 
 Revisit this review when document parsers, IPC capabilities, provider handling, model acquisition, or packaging changes.

@@ -2,7 +2,7 @@
 
 ## Current status
 
-The repository supports development builds from source. `src-tauri/tauri.conf.json` enables bundling, and tags `v1.0.0` and `v1.0.1` exist, but no installer has been published or verified on a clean machine. A successful local build is not a supported-platform release.
+Release installers are built by `.github/workflows/package.yml`: Linux x86_64 `.deb` and AppImage and macOS Apple Silicon `.dmg` since v2.0.1, and an unsigned Windows x86_64 NSIS installer from v2.2.0. Every installer is installed and exercised on a clean hosted runner before publication. A clean Ubuntu 24.04 install and the upgrade from v2.1.0 were also checked by hand ([DESKTOP_INTEGRATION.md](DESKTOP_INTEGRATION.md), "Distribution"). A local build is for development; it is not a release.
 
 ## Frontend
 
@@ -40,13 +40,11 @@ Create `.venv` and install `requirements.txt`. PDF text extraction uses Poppler'
 
 See [Kokoro setup](KOKORO_SETUP.md) for the optional Kokoro runtime. Availability and packaging are not established for all platforms.
 
-## Packaging limitations
+## Release builds
 
-For developer packaging and release limitations, see [PACKAGING.md](PACKAGING.md) and [RELEASE_PROCESS.md](RELEASE_PROCESS.md). CI stages Poppler and Tesseract and has clean-runner install checks. Those checks have not yet been observed passing on hosted runners, and the Windows Tesseract build needs to move to the latest security-fixed upstream release before publishing.
+The workflow builds Linux x86_64 and macOS Apple Silicon by default (the `unix` target), and Windows x86_64 with `target=all` or `target=windows`. Each installer is installed on a separate hosted runner, which checks the bundled runtime and document tools (PDF text and English OCR) and that uninstalling keeps user data. Push a `v*` tag to run it; see [RELEASE_PROCESS.md](RELEASE_PROCESS.md). Signing is optional. Without the Apple or Windows secrets, the macOS app is ad hoc signed and not notarized, the Windows installer is unsigned, and the release notes say so.
 
-## Native installer workflow (initial packaging phase)
-
-The native package workflow is defined in `.github/workflows/package.yml`. By default it builds Linux x64 and both macOS architectures (the `unix` target); Windows x64 is included only with `target=all`, which is blocked until the Windows Tesseract dependency is updated. The workflow then installs each artifact on a separate hosted runner and exercises bundled document tools. Push a `v*` tag to run the release workflow. Publication requires signing secrets documented in [RELEASE_PROCESS.md](RELEASE_PROCESS.md). Install `cargo-tauri` before invoking the build locally:
+To build an installer locally, install `cargo-tauri`, then:
 
 ```sh
 cargo install tauri-cli --locked
@@ -54,7 +52,12 @@ python3.12 -m pip install -r packaging/requirements-runtime.txt
 python3.12 packaging/build_runtime.py --clean
 cd ui-react && npm ci && npm run build
 cd ..
-cargo tauri build --bundles nsis,deb,appimage,dmg
+cargo tauri build --bundles deb,appimage   # or dmg on macOS, nsis on Windows
 ```
 
-`packaging/build_runtime.py` must run on the native target OS and architecture; PyInstaller output is not cross-platform. CI stages Poppler/Tesseract from pinned sources and tests PDF extraction and English OCR. Windows binaries use checksum-verified downloads; Linux and macOS tool versions come from runner package managers. The workflow configures Windows signing and Apple signing/notarization when secrets are available, and gates publication on those credentials and installed-app smoke checks. Complete license notices/SBOM and a successful release run remain required before calling the distribution fully ready. See the [distribution plan](SELF_CONTAINED_DISTRIBUTION_PLAN.md).
+`packaging/build_runtime.py` must run on the target OS and architecture, because PyInstaller output is not cross-platform. The document tools are staged into `packaging/staging/sonara/tools` first:
+- Linux: `packaging/stage_linux_tools.py`, which copies the build machine's packaged Poppler and Tesseract and their libraries.
+- macOS: `packaging/stage_macos_tools.sh`, which does the same from Homebrew.
+- Windows: `packaging/stage_windows_tools.ps1`, which downloads a SHA-256-pinned Poppler and Tesseract 5.5.5 from MSYS2 packages pinned in `packaging/windows-tesseract.lock.json`.
+
+On Linux, `packaging/strip_appimage_wayland.sh` then removes the AppImage's bundled libwayland, which crashes on newer GPU drivers. Licences and SBOMs are covered in [PACKAGING.md](PACKAGING.md).
