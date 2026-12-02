@@ -169,7 +169,9 @@ pub(crate) fn voice_priority(id: &str) -> usize {
 pub(crate) fn parse_voice_metadata(json_path: &Path, id: &str) -> (String, String, String) {
     let friendly_name = match id {
         "en_US-ryan-medium" => "Ryan (American Male · non-commercial use only)".to_string(),
-        "en_US-lessac-medium" => "Lessac (American Female · non-commercial research only)".to_string(),
+        "en_US-lessac-medium" => {
+            "Lessac (American Female · non-commercial research only)".to_string()
+        }
         "en_US-bryce-medium" => "Bryce (American Male · Narrative)".to_string(),
         "en_US-john-medium" => "John (American Male · LibriVox)".to_string(),
         _ => id.to_string(),
