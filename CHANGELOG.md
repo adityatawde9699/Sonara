@@ -19,9 +19,15 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - PDFs are read page by page, with a Go to page box, and can be shown as the original pages, drawn on this device, with the passage being read outlined. Click a paragraph on the page to listen from it.
 - Settings → Memory shows what Sonara and the programs it started hold in memory, and how much is free (Linux).
 - The assistant says where your question goes: "Answered on this device", or the server that receives passages from the document with each question.
+- Settings → Speech models shows each model's terms before you download it.
+- About shows the installed version.
 - While speech is being prepared, Sonara does not start llama-server or load an embedded model that would not fit in the free memory, and says how much it needs (Linux).
 
 ### Changed
+
+- John is the default voice, and Ryan and Lessac are no longer offered for download: their training data is licensed for non-commercial use only (docs/MODEL_LICENSES.md). An installed Ryan or Lessac keeps working and is labelled non-commercial.
+
+- Windows installers bundle Tesseract 5.5.5 (from pinned MSYS2 packages) instead of 5.5.3, which has security advisories. This removes the blocker on Windows releases; they still need the signing certificate.
 
 - Preparing a long document costs the same per passage at the end as at the start: progress is appended to a log instead of rewriting the whole manifest after each passage (17 GB of writes for a 3,000-passage book before).
 - The Piper voice worker no longer grows while it works (about 590 MiB, against 850 MiB and rising after 300 passages).
@@ -37,6 +43,7 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - If Sonara closes while preparing speech, the next launch offers the document again, reusing the passages already made and keeping your place.
 - Retrying a passage after an error continues from where it stopped.
 - A document opened from the file manager while a previous session is restored is no longer replaced by that session.
+- Release builds of the AppImage could fail to repackage with current appimagetool, which refuses the bundle's unreadable (0700) directories.
 - Security: a web page loaded into Sonara's window could have used Sonara's commands, including reading the open document. Commands now answer only Sonara's own pages, and the window can no longer be navigated away from Sonara.
 - Sonara's data directory (document text, audio, library) is private to your account; it was readable by other accounts on systems with open home directories.
 - Quitting (or SIGTERM) just as a speech job ended could hang Sonara: updating the tray held a lock the quit was waiting for.

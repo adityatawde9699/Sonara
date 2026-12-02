@@ -39,6 +39,8 @@ pub(crate) struct ModelStatus {
     pub(crate) id: String,
     pub(crate) kind: String,
     pub(crate) label: String,
+    #[serde(default)]
+    pub(crate) terms: String,
     pub(crate) size_bytes: u64,
     pub(crate) installed: bool,
 }

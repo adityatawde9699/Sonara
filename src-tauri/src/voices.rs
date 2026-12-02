@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self};
 use std::path::Path;
 
-pub(crate) const DEFAULT_FALLBACK_VOICE: &str = "en_US-ryan-medium";
+pub(crate) const DEFAULT_FALLBACK_VOICE: &str = "en_US-john-medium";
+/// Session manifests written before the voice was recorded were all spoken
+/// with the default voice of the time.
+pub(crate) const LEGACY_MANIFEST_VOICE: &str = "en_US-ryan-medium";
 pub(crate) const DEFAULT_KOKORO_VOICE: &str = "af_sarah";
 
 /// Kokoro v1.0 voices Sonara offers. The first letter is the language and
@@ -142,8 +145,8 @@ pub(crate) fn discover_voices(model_dir: &Path) -> Result<Vec<VoiceInfo>, String
     if !voices.is_empty() {
         let default_idx = voices
             .iter()
-            .position(|v| v.id == "en_US-ryan-medium")
-            .or_else(|| voices.iter().position(|v| v.id == "en_US-lessac-medium"))
+            .position(|v| v.id == "en_US-john-medium")
+            .or_else(|| voices.iter().position(|v| v.id == "en_US-bryce-medium"))
             .unwrap_or(0);
         if let Some(target) = voices.get_mut(default_idx) {
             target.is_default = true;
@@ -154,18 +157,19 @@ pub(crate) fn discover_voices(model_dir: &Path) -> Result<Vec<VoiceInfo>, String
 
 pub(crate) fn voice_priority(id: &str) -> usize {
     match id {
-        "en_US-ryan-medium" => 0,
-        "en_US-lessac-medium" => 1,
-        "en_US-bryce-medium" => 2,
-        "en_US-john-medium" => 3,
+        "en_US-john-medium" => 0,
+        "en_US-bryce-medium" => 1,
+        // No longer offered (non-commercial data), but kept usable when installed.
+        "en_US-ryan-medium" => 2,
+        "en_US-lessac-medium" => 3,
         _ => 10,
     }
 }
 
 pub(crate) fn parse_voice_metadata(json_path: &Path, id: &str) -> (String, String, String) {
     let friendly_name = match id {
-        "en_US-ryan-medium" => "Ryan (American Male · Natural)".to_string(),
-        "en_US-lessac-medium" => "Lessac (American Female · Expressive)".to_string(),
+        "en_US-ryan-medium" => "Ryan (American Male · non-commercial use only)".to_string(),
+        "en_US-lessac-medium" => "Lessac (American Female · non-commercial research only)".to_string(),
         "en_US-bryce-medium" => "Bryce (American Male · Narrative)".to_string(),
         "en_US-john-medium" => "John (American Male · LibriVox)".to_string(),
         _ => id.to_string(),
@@ -218,19 +222,22 @@ mod tests {
             br#"{"audio":{"quality":"medium"},"language":{"code":"en_US"}}"#,
         )
         .unwrap();
-        fs::write(root.join("en_US-lessac-medium.onnx"), b"onnx").unwrap();
+        fs::write(root.join("en_US-john-medium.onnx"), b"onnx").unwrap();
         fs::write(
-            root.join("en_US-lessac-medium.onnx.json"),
+            root.join("en_US-john-medium.onnx.json"),
             br#"{"audio":{"quality":"medium"},"language":{"code":"en_US"}}"#,
         )
         .unwrap();
 
+        // John (public-domain data) is the default; Ryan, installed before it
+        // stopped being offered, stays usable and says why it is not.
         let voices = discover_voices(&root).unwrap();
         assert_eq!(voices.len(), 2);
-        assert_eq!(voices[0].id, "en_US-ryan-medium");
+        assert_eq!(voices[0].id, "en_US-john-medium");
         assert!(voices[0].is_default);
-        assert_eq!(voices[1].id, "en_US-lessac-medium");
+        assert_eq!(voices[1].id, "en_US-ryan-medium");
         assert!(!voices[1].is_default);
+        assert!(voices[1].name.contains("non-commercial"));
 
         let _ = fs::remove_dir_all(root);
     }

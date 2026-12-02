@@ -111,7 +111,7 @@ For frontend development with live hot-reloading:
 cd ui-react && npm run dev
 ```
 
-The default runtime expects `.venv/bin/python`, `sonara.py`, and a Piper voice in `models/piper/` in this checkout (the desktop default is `en_US-ryan-medium`). Override those locations with `SONARA_PROJECT_ROOT`, `SONARA_PYTHON`, and `SONARA_MODEL_DIR` when needed.
+The default runtime expects `.venv/bin/python`, `sonara.py`, and a Piper voice in `models/piper/` in this checkout (the desktop default is `en_US-john-medium`). Override those locations with `SONARA_PROJECT_ROOT`, `SONARA_PYTHON`, and `SONARA_MODEL_DIR` when needed.
 
 ### Embedded llama.cpp assistant
 

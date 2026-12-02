@@ -185,6 +185,31 @@ def tool_components(tools_dir: Path) -> list[dict[str, Any]]:
     return components
 
 
+def msys2_components(lock_path: Path) -> list[dict[str, Any]]:
+    """The MSYS2 packages Windows Tesseract and its DLLs are staged from."""
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
+    components = []
+    for package in lock["packages"]:
+        # MSYS2 marks SPDX expressions "spdx:"; "documentation:" covers files
+        # Sonara does not ship; anything else is a free-form licence name.
+        fields = [field for field in package["licenses"] if not field.startswith("documentation:")]
+        spdx = [field.removeprefix("spdx:") for field in fields if field.startswith("spdx:")]
+        other = [field for field in fields if not field.startswith("spdx:")]
+        expression = " AND ".join(f"({value})" if " " in value and len(spdx) > 1 else value for value in spdx)
+        components.append(
+            _component(
+                "library",
+                package["name"],
+                package["version"],
+                f"pkg:alpm/msys2/{package['name']}@{package['version']}?arch=any",
+                hashes=[("SHA-256", package["sha256"])],
+                licenses=[expression] if expression and not other else [],
+                description=f"MSYS2 licence: {' '.join(fields)}" if other else None,
+            )
+        )
+    return components
+
+
 def build_sbom(
     *,
     version: str,
@@ -232,6 +257,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cargo-metadata", type=Path, help="cargo metadata --filter-platform output")
     parser.add_argument("--npm-lock", type=Path, default=ROOT / "ui-react" / "package-lock.json")
     parser.add_argument("--tools", type=Path, help="Staged Poppler and Tesseract directory")
+    parser.add_argument("--msys2-lock", type=Path, help="windows-tesseract.lock.json, for a Windows installer")
     parser.add_argument("--no-python", action="store_true", help="Leave out installed Python distributions")
     args = parser.parse_args(argv)
 
@@ -241,6 +267,8 @@ def main(argv: list[str] | None = None) -> int:
     components += voice_components()
     if args.tools is not None:
         components += tool_components(args.tools)
+    if args.msys2_lock is not None:
+        components += msys2_components(args.msys2_lock)
     sbom = build_sbom(version=args.version, platform=args.platform, components=components, timestamp=_timestamp())
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")

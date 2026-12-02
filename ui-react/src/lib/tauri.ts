@@ -120,10 +120,8 @@ export interface NarrationPreview {
 }
 
 export const FALLBACK_VOICES: VoiceInfo[] = [
-  { id: "en_US-ryan-medium", name: "Ryan (American Male · Natural)", quality: "medium", language: "en_US", isDefault: true },
-  { id: "en_US-lessac-medium", name: "Lessac (American Female · Expressive)", quality: "medium", language: "en_US", isDefault: false },
+  { id: "en_US-john-medium", name: "John (American Male · LibriVox)", quality: "medium", language: "en_US", isDefault: true },
   { id: "en_US-bryce-medium", name: "Bryce (American Male · Narrative)", quality: "medium", language: "en_US", isDefault: false },
-  { id: "en_US-john-medium", name: "John (American Male · LibriVox)", quality: "medium", language: "en_US", isDefault: false },
 ];
 
 export const PROGRESS_VERSION = 2;
@@ -250,6 +248,8 @@ export interface ModelStatus {
   id: string;
   kind: "piper" | "kokoro";
   label: string;
+  /** What the model card says about its data or weights. */
+  terms: string;
   sizeBytes: number;
   installed: boolean;
 }

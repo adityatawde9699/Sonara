@@ -45,7 +45,7 @@ The frontend's capability is `core:default` and Sonara's own commands, for Sonar
 | The default output changes while playing (headset connected, output switched in Settings) | Playback moves to the new device without a gap | PipeWire null sinks created with `pw-cli` and made default with `wpctl` while Sonara played; `currentTime` kept advancing |
 | The output device disappears (Bluetooth headset off, USB unplugged) | Sonara pauses and keeps the position, so the narration does not jump to the speakers. Play resumes on the device that remains | The playing sink destroyed with `pw-cli destroy`; Sonara showed Paused at the same time, then played on the speakers (muted for the test) |
 | The element is paused by something other than Sonara | The player, tray and media controls show Paused, and the position is saved. `handlePause` in `useAudioPlayer.ts`; before, only WebKit's route through MediaSession's pause handler kept them right | Native: `audio.pause()` with the MediaSession handler removed. Unit tests |
-| The computer goes to sleep while playing | Sonara holds a logind delay inhibitor only while playing, pauses on `PrepareForSleep`, then releases it; it stays paused after waking (`power.rs`, Linux) | Native: the inhibitor appears in `systemd-inhibit --list` while playing and goes when paused; the pause path through the `pause` action. The real sleep signal has not been sent (that needs an actual suspend) |
+| The computer goes to sleep while playing | Sonara holds a logind delay inhibitor only while playing, pauses on `PrepareForSleep`, then releases it; it stays paused after waking (`power.rs`, Linux) | Native: the inhibitor appears in `systemd-inhibit --list` while playing and goes when paused; the pause path through the `pause` action. The real sleep signal has not been sent (that needs an actual suspend). The user reports that suspend and resume worked in the earlier version they used, which predates this pause-on-sleep handling |
 | Playback with the window hidden in the tray | The pauses between passages are kept: 563–566 ms hidden, 565–584 ms visible, for a planned 520 ms | Gaps between `ended` and the next `playing`, measured on GNOME Wayland |
 | A media error partway through a passage | Retry continues from where it failed (before, from where the passage was loaded) | Unit test |
 | Sonara is killed or quits while preparing speech | No worker outlives it. The next launch reopens the document with an explanation; preparing it again reuses the finished passages (26 of 40 ready in 0.4 s, against 2.3 s for the first 5) and resumes paused where the listener was. The record (`interrupted-job.json`) is offered once, and cancelling or finishing removes it | `e2e/desktop-integration.mjs` step 6 |
@@ -87,6 +87,19 @@ The audit, what changed and what was checked, is in [SECURITY_REVIEW.md](SECURIT
 
 Not verified: the navigation guard and the command check on Windows (`http://tauri.localhost`) and macOS, and a real link dropped onto the window (the navigation it would cause was tested directly).
 
+## Distribution (Phase 6)
+
+The `.deb` and AppImage were built from this code the way the release workflow builds them (runtime frozen with Python 3.12, app built on Ubuntu 24.04), then installed on a fresh Ubuntu 24.04 container with nothing pre-installed but a virtual display:
+
+- The `.deb` declares `libayatana-appindicator3-1, libwebkit2gtk-4.1-0, libgtk-3-0` and installs with only those. (The release workflow's install check installs these libraries first, so it could not have caught a missing one.)
+- `packaging/smoke_installed_linux.sh`, the release install check, passes for both: bundled runtime and tools found, PDF extraction and English OCR work, the AppImage carries its GStreamer plugins and no libwayland, and removing the package keeps user data.
+- Started normally with a document (not only the smoke-check mode, which returns before the tray and the rest start), Sonara ran, migrated a new data directory, quit on SIGTERM, and left no process behind.
+- The new AppImage also starts and quits on this Ubuntu 26.04 desktop.
+
+Found and fixed: linuxdeploy leaves the AppImage's directories at `0700`. The FUSE mount ignores that (v2.1.0 shipped the same way and runs), but current `appimagetool` builds refuse to package it, so the next release's AppImage step would have failed. `strip_appimage_wayland.sh` now makes the tree readable before repacking.
+
+Windows Tesseract, licences and the updater decision are in `packaging/THIRD_PARTY_RUNTIME.md`, [MODEL_LICENSES.md](MODEL_LICENSES.md) and `docs/RELEASE_PROCESS.md`. Upgrade: the published v2.1.0 `.deb` was installed and run on a clean container, then the new `.deb` was installed over it. Its data directory and settings were kept, a file added to it survived, the new build started on that data, and the directory became `0700`. The v2.1.0 run had created no library or reading positions, so their migration is covered by the storage unit tests, not by this upgrade. Not verified: a Windows or macOS build (they need their runners).
+
 ## Not verified
 
 - **Wayland global shortcuts through the portal.** The request reaches GNOME (`org.gnome.Settings.GlobalShortcutsProvider` is started), but GNOME asks the user to approve the shortcuts, and nobody has answered that dialog yet. Until then the status reads "Waiting for the desktop to confirm the shortcut…".
@@ -95,5 +108,5 @@ Not verified: the navigation guard and the command check on Windows (`http://tau
 - **Launch at login.** Neither the autostart entry nor a real login has been tested.
 - **Windows and macOS** entirely: the tray, notifications, file associations, `RunEvent::Opened`, and the Windows-only code. `cargo clippy --target x86_64-pc-windows-msvc` could not run on this host (no `llvm-rc` for the resource compiler).
 - **System sleep.** The pause path and the inhibitor are verified; logind's `PrepareForSleep` signal itself has not been received in a test. Windows and macOS do not pause before sleep.
-- **Bluetooth hardware.** Device removal was tested with virtual PipeWire sinks, which is what a disconnected headset looks like to the audio server, but not with a real headset, and not with PulseAudio without PipeWire.
+- **Bluetooth hardware.** Device removal was tested with virtual PipeWire sinks, which is what a disconnected headset looks like to the audio server, and not with PulseAudio without PipeWire. The user reports that playback works on both speakers and a real Bluetooth headset; and that turning a real Bluetooth headset off during playback paused Sonara at the same passage instead of moving the narration to the speakers (2026-12-02); pressing play then continued on the speakers, and reconnecting the headset during playback moved the sound to it.
 - **KDE and other trays**, and GNOME without the AppIndicator extension, where the tray is not shown at all.

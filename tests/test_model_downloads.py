@@ -19,7 +19,7 @@ def make_model(*payloads: bytes) -> Model:
         ModelFile(f"file{index}.bin", f"https://example.test/file{index}.bin", len(data), hashlib.sha256(data).hexdigest())
         for index, data in enumerate(payloads)
     )
-    return Model(id="test", kind="piper", label="Test", files=files)
+    return Model(id="test", kind="piper", label="Test", files=files, terms="Test terms")
 
 
 class FakeResponse(io.BytesIO):
@@ -56,8 +56,13 @@ class CatalogTests(unittest.TestCase):
                 self.assertNotIn("/main/", file.url)
 
     def test_piper_hashes_are_the_ones_enforced_at_load(self):
-        for voice, (model_sha, config_sha) in PINNED_PIPER_VOICES.items():
-            files = model_downloads.CATALOG[voice].files
+        # Every voice offered is pinned; pinned voices no longer offered
+        # (Ryan, Lessac) are still checked when an existing install loads.
+        offered = [model for model in model_downloads.CATALOG.values() if model.kind == "piper"]
+        self.assertTrue(offered)
+        for model in offered:
+            voice, files = model.id, model.files
+            model_sha, config_sha = PINNED_PIPER_VOICES[voice]
             self.assertEqual([file.sha256 for file in files], [model_sha, config_sha])
             self.assertEqual([file.name for file in files], [f"{voice}.onnx", f"{voice}.onnx.json"])
 
@@ -139,16 +144,22 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual({row["id"] for row in rows}, set(model_downloads.CATALOG))
         self.assertTrue(all(row["installed"] is False for row in rows))
+        terms = {row["id"]: row["terms"] for row in rows}
+        self.assertTrue(all(terms.values()))
+        self.assertIn("public-domain", terms["en_US-john-medium"])
+        # Their data is licensed for non-commercial use only.
+        self.assertNotIn("en_US-ryan-medium", terms)
+        self.assertNotIn("en_US-lessac-medium", terms)
 
     def test_install_failure_is_reported_as_a_json_error_event(self):
         output = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, patch.object(
             model_downloads, "install", side_effect=DownloadError("server answered 404")
         ), contextlib.redirect_stdout(output):
-            code = model_downloads.main(["install", "en_US-ryan-medium", "--dest", directory])
+            code = model_downloads.main(["install", "en_US-john-medium", "--dest", directory])
         event = json.loads(output.getvalue().splitlines()[-1])
         self.assertEqual(code, 1)
-        self.assertEqual(event, {"event": "error", "message": "server answered 404", "model": "en_US-ryan-medium"})
+        self.assertEqual(event, {"event": "error", "message": "server answered 404", "model": "en_US-john-medium"})
 
     def test_unknown_models_are_rejected(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

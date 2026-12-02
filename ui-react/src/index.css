@@ -802,6 +802,8 @@ kbd { font-family: var(--font-mono); }
 .recent-empty p { color: var(--text-2); font-size: 13px; }
 
 .privacy-note,
+.about-version { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; margin: 0; }
+
 .about-privacy {
   display: flex;
   align-items: flex-start;

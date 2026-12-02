@@ -107,6 +107,7 @@ export const ModelDownloads: FC<Props> = ({ onInstalled }) => {
         <div className="model-row-text">
           <span className="model-row-name">{model.label}</span>
           <span className="model-row-meta">{formatSize(model.sizeBytes)}</span>
+          {model.terms && <span className="model-row-meta model-row-terms">{model.terms}</span>}
         </div>
         {model.installed ? (
           <span className="settings-badge">Installed</span>

@@ -52,6 +52,8 @@ class Model:
     kind: str  # "piper" or "kokoro"
     label: str
     files: tuple[ModelFile, ...]
+    # What the model's card says about the data or weights, shown before download.
+    terms: str
 
     @property
     def total_size(self) -> int:
@@ -60,14 +62,16 @@ class Model:
 
 # Upstream sizes, from the Hugging Face file metadata for revision v1.0.0.
 _PIPER_SIZES: dict[str, tuple[int, int]] = {
-    "en_US-ryan-medium": (63_201_294, 4_883),
-    "en_US-lessac-medium": (63_201_294, 4_885),
     "en_US-bryce-medium": (63_531_379, 4_966),
     "en_US-john-medium": (63_531_379, 4_965),
 }
+# From each voice's MODEL_CARD at revision v1.0.0 (docs/MODEL_LICENSES.md).
+# Ryan and Lessac are not offered: their data is licensed for non-commercial use only.
+_PIPER_TERMS = {
+    "en_US-bryce-medium": "Trained on public-domain recordings",
+    "en_US-john-medium": "Trained on public-domain LibriVox recordings",
+}
 _PIPER_LABELS = {
-    "en_US-ryan-medium": "Ryan (American English, male)",
-    "en_US-lessac-medium": "Lessac (American English, female)",
     "en_US-bryce-medium": "Bryce (American English, male)",
     "en_US-john-medium": "John (American English, male)",
 }
@@ -82,6 +86,7 @@ def _piper_model(voice: str) -> Model:
         id=voice,
         kind="piper",
         label=_PIPER_LABELS[voice],
+        terms=_PIPER_TERMS[voice],
         files=(
             ModelFile(f"{voice}.onnx", f"{base}.onnx", model_size, model_sha),
             ModelFile(f"{voice}.onnx.json", f"{base}.onnx.json", config_size, config_sha),
@@ -94,6 +99,7 @@ KOKORO = Model(
     id="kokoro",
     kind="kokoro",
     label="Kokoro v1.0 (multilingual)",
+    terms="Apache-2.0 weights (hexgrad/Kokoro-82M)",
     files=(
         ModelFile(
             "kokoro-v1.0.onnx",
@@ -251,6 +257,7 @@ def status(piper_dir: Path, kokoro_dir: Path) -> list[dict[str, object]]:
             "id": model.id,
             "kind": model.kind,
             "label": model.label,
+            "terms": model.terms,
             "sizeBytes": model.total_size,
             "installed": is_installed(model, directory),
         })

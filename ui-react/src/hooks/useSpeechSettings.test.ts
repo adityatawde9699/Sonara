@@ -62,7 +62,7 @@ describe("useSpeechSettings", () => {
     expect(localStorage.getItem("sonara_speech_engine")).toBe("kokoro");
     expect(localStorage.getItem("sonara_selected_voice")).toBe("af_sarah");
     act(() => result.current.setSpeechEngine("piper"));
-    expect(result.current.selectedVoice).toBe("en_US-ryan-medium");
+    expect(result.current.selectedVoice).toBe("en_US-john-medium");
   });
 
   it("falls back to the installed default when the stored voice is missing", async () => {

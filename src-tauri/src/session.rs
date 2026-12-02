@@ -1,7 +1,7 @@
 //! Reader sessions (the synthesized manifest) and saved reading progress.
 
 use crate::audio_server::AudioLookup;
-use crate::voices::DEFAULT_FALLBACK_VOICE;
+use crate::voices::LEGACY_MANIFEST_VOICE;
 use crate::{make_job_id, AppState};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
@@ -336,7 +336,7 @@ fn session_header(
         narration_ruleset_version: text("narration_ruleset_version")
             .unwrap_or("unknown")
             .to_owned(),
-        voice: text("voice").unwrap_or(DEFAULT_FALLBACK_VOICE).to_owned(),
+        voice: text("voice").unwrap_or(LEGACY_MANIFEST_VOICE).to_owned(),
         engine: text("engine").unwrap_or("Piper").to_owned(),
         language: text("language")
             .filter(|language| language.len() <= 16)

@@ -4,9 +4,9 @@ import { ModelDownloads } from "./ModelDownloads";
 import type { ModelDownloadProgress, ModelStatus } from "../lib/tauri";
 
 const MODELS: ModelStatus[] = [
-  { id: "en_US-ryan-medium", kind: "piper", label: "Ryan (American English, male)", sizeBytes: 63_206_177, installed: true },
-  { id: "en_US-lessac-medium", kind: "piper", label: "Lessac (American English, female)", sizeBytes: 63_206_179, installed: false },
-  { id: "kokoro", kind: "kokoro", label: "Kokoro v1.0 (multilingual)", sizeBytes: 353_719_767, installed: false },
+  { id: "en_US-john-medium", kind: "piper", label: "John (American English, male)", terms: "Trained on public-domain LibriVox recordings", sizeBytes: 63_206_177, installed: true },
+  { id: "en_US-bryce-medium", kind: "piper", label: "Bryce (American English, male)", terms: "Trained on public-domain recordings", sizeBytes: 63_206_179, installed: false },
+  { id: "kokoro", kind: "kokoro", label: "Kokoro v1.0 (multilingual)", terms: "Apache-2.0 weights (hexgrad/Kokoro-82M)", sizeBytes: 353_719_767, installed: false },
 ];
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -41,10 +41,17 @@ describe("ModelDownloads", () => {
   it("lists installed and downloadable models with their sizes", async () => {
     installTauri(async (cmd) => (cmd === "list_models" ? MODELS : undefined));
     render(<ModelDownloads />);
-    expect(await screen.findByText("Ryan (American English, male)")).toBeInTheDocument();
+    expect(await screen.findByText("John (American English, male)")).toBeInTheDocument();
     expect(screen.getByText("Installed")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download Kokoro v1.0 (multilingual), 337 MB" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /Download Lessac/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Download Bryce/ })).toBeEnabled();
+  });
+
+  it("says what each model's card allows before it is downloaded", async () => {
+    installTauri(async (cmd) => (cmd === "list_models" ? MODELS : undefined));
+    render(<ModelDownloads />);
+    expect(await screen.findByText("Trained on public-domain LibriVox recordings")).toBeInTheDocument();
+    expect(screen.getByText("Apache-2.0 weights (hexgrad/Kokoro-82M)")).toBeInTheDocument();
   });
 
   it("downloads a model, shows its progress, and reloads the voices when it is installed", async () => {
@@ -66,7 +73,7 @@ describe("ModelDownloads", () => {
     render(<ModelDownloads onInstalled={onInstalled} />);
 
     fireEvent.click(await screen.findByRole("button", { name: /Download Kokoro/ }));
-    expect(screen.getByRole("button", { name: /Download Lessac/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Download Bryce/ })).toBeDisabled();
     await waitFor(() => expect(progressHandler).not.toBeNull());
     act(() => progressHandler?.({ payload: { model: "kokoro", received: 176_859_884, total: 353_719_767 } }));
     expect(screen.getByLabelText("Downloading Kokoro v1.0 (multilingual)")).toHaveValue(50);
@@ -101,7 +108,7 @@ describe("ModelDownloads", () => {
     });
     installTauri(invoke);
     render(<ModelDownloads />);
-    fireEvent.click(await screen.findByRole("button", { name: /Download Lessac/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Download Bryce/ }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(invoke).toHaveBeenCalledWith("cancel_model_download", undefined);
   });

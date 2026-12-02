@@ -98,9 +98,9 @@ Classification key: **Verified** = implemented, with a test or recorded run. **U
 | Item | Status | Evidence |
 |---|---|---|
 | Linux `.deb` and AppImage; macOS `.dmg` | Built and published for v2.1.0 | `gh release view v2.1.0` |
-| Windows NSIS | Blocked | `stage_windows_tools.ps1` refuses Tesseract 5.5.3, below the 5.5.4 security floor. Neither upstream (5.5.4 and 5.5.5 have no installer assets) nor UB-Mannheim publishes a newer Windows installer. MSYS2 ships `mingw-w64-tesseract-ocr` 5.5.4, the realistic route |
+| Windows NSIS | Tesseract unblocked (Phase 6); needs signing secrets | Tesseract 5.5.5 from MSYS2 packages pinned in `packaging/windows-tesseract.lock.json`, run under Wine with only its own DLLs. Not yet built on a Windows runner |
 | SBOM, checksums, provenance | Implemented in the release workflow | `generate_sbom.py`, `verify_release_assets.py` |
-| Signed updates | Missing | There is no updater. It should not be added before a signing-key plan exists |
+| Signed updates | Not added, by decision | Requirements for a signing-key plan are in `docs/RELEASE_PROCESS.md`, "Updates" |
 
 ## Priorities
 

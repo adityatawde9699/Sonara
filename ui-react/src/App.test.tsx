@@ -48,6 +48,13 @@ describe("Sonara workspace", () => {
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "History" })).not.toBeInTheDocument());
   });
 
+  it("shows the installed version on the About page", async () => {
+    render(<App />);
+    fireEvent.click(screen.getByTitle("About Sonara"));
+    expect(await screen.findByText(`Sonara ${__SONARA_VERSION__}`)).toBeInTheDocument();
+    expect(__SONARA_VERSION__).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
   it("labels recent files from their names instead of assuming every session is a PDF", async () => {
     withDesktopLibrary([
       {

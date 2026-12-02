@@ -98,7 +98,7 @@ export const SettingsModal: FC<Props> = ({
 
   if (!isOpen) return null;
 
-  const activeVoiceId = selectedVoice || (voices.find((v) => v.isDefault)?.id ?? "en_US-ryan-medium");
+  const activeVoiceId = selectedVoice || (voices.find((v) => v.isDefault)?.id ?? "en_US-john-medium");
 
   const handleProviderChange = (provider: LlmConfig["provider"]) => {
     let defaultEndpoint = "http://localhost:11434/v1";
@@ -259,7 +259,7 @@ export const SettingsModal: FC<Props> = ({
                   </option>
                 ))
               ) : (
-                <option value="en_US-ryan-medium">Ryan (American Male · Natural)</option>
+                <option value="en_US-john-medium">John (American Male · LibriVox)</option>
               )}
             </select>
           </div>

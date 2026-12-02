@@ -251,6 +251,8 @@ export default function App() {
                 </div>
                 <button className="continue-text-action" type="button" onClick={() => sonara.setIsSettingsOpen(true)}>Review settings</button>
               </aside>
+
+              <p className="about-version">Sonara {__SONARA_VERSION__}</p>
             </section>
           ) : page === "reader" && sonara.session && isListeningPhase(sonara.phase) ? (
             <section className="reader-page"><button className="back-link" type="button" onClick={() => navigate("home")}><ArrowLeft size={16} aria-hidden="true" />Home</button><ReaderPanel
