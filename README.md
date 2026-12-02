@@ -6,15 +6,28 @@ Sonara reads documents aloud on your own computer. Open a PDF (scanned ones too)
 
 ## Screenshots
 
-These are captures of the current application, not marketing mockups:
+Captured from Sonara v2.2.0 on Linux, reading public-domain texts with the John voice. Nothing here is a mockup.
 
 <p>
-  <img src="Screenshots/Screenshot%20From%202026-10-29%2017-15-51.png" alt="Sonara desktop home screen in dark mode" width="720">
+  <img src="Screenshots/reader.png" alt="The reading view in the dark theme: The Elements of Style with its Contents outline, the passage being read highlighted in amber, and the player at the bottom" width="800">
 </p>
+<p><em>The reading view: structure from the document, a Contents outline, and the passage being read.</em></p>
 
 <p>
-  <img src="Screenshots/Screenshot%20From%202026-10-29%2017-16-00.png" alt="Sonara desktop My Library view with search, favorites, and prepared documents" width="720">
+  <img src="Screenshots/pdf-page.png" alt="A PDF of A Scandal in Bohemia shown as its original page, with the line being read outlined in amber" width="800">
 </p>
+<p><em>A PDF shown as its original pages, with the passage being read outlined.</em></p>
+
+<p>
+  <img src="Screenshots/home-light.png" alt="The home screen in the light theme: library counts, Continue listening for a PDF, and recently prepared documents" width="800">
+</p>
+<p><em>Home, in the light theme.</em></p>
+
+<p>
+  <img src="Screenshots/library.png" alt="The library: four prepared documents (PDF, Word, Word and text) with search, favourites and Listen again" width="400">
+  <img src="Screenshots/settings.png" alt="Settings, Speech models: Bryce, John and Kokoro installed, each with its size and terms" width="400">
+</p>
+<p><em>The library, and downloading voices in Settings → Speech models.</em></p>
 
 ## Documentation
 
