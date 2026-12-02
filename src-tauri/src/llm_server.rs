@@ -884,8 +884,16 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         std::mem::forget(leaked);
         // The fake server is a Python script, so the running program is the
         // interpreter; record it as such, as a real llama-server would be.
-        let interpreter = std::fs::read_link(format!("/proc/{}/exe", pids[0]))
-            .unwrap_or_else(|_| PathBuf::from("/usr/bin/python3"));
+        // Linux reads it from /proc; other Unix systems match by the name
+        // `ps` reports, which for Python varies by installation.
+        let interpreter =
+            std::fs::read_link(format!("/proc/{}/exe", pids[0])).unwrap_or_else(|_| {
+                let output = std::process::Command::new("ps")
+                    .args(["-p", &pids[0].to_string(), "-o", "comm="])
+                    .output()
+                    .unwrap();
+                PathBuf::from(String::from_utf8(output.stdout).unwrap().trim())
+            });
         let records: Vec<RecordedServer> = pids
             .iter()
             .map(|pid| RecordedServer {

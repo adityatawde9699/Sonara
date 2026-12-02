@@ -537,17 +537,16 @@ mod tests {
         assert_eq!(runtime.model_dir, user_data.join("models/piper"));
         assert_eq!(runtime.kokoro_dir, user_data.join("models/kokoro"));
         assert_eq!(runtime.tools_dir, runtime.project_root.join("tools"));
+        let staged = runtime.tools_dir.join("bin").join(if cfg!(windows) {
+            "pdftotext.exe"
+        } else {
+            "pdftotext"
+        });
         fs::create_dir_all(runtime.tools_dir.join("bin")).unwrap();
-        fs::write(runtime.tools_dir.join("bin/pdftotext"), b"poppler").unwrap();
-        assert_eq!(
-            pdftotext_path(&runtime),
-            runtime.tools_dir.join("bin/pdftotext")
-        );
+        fs::write(&staged, b"poppler").unwrap();
+        assert_eq!(pdftotext_path(&runtime), staged);
         assert_eq!(pdf_tool_args(&runtime).len(), 2);
-        assert_eq!(
-            PathBuf::from(&pdf_tool_args(&runtime)[1]),
-            runtime.tools_dir.join("bin/pdftotext")
-        );
+        assert_eq!(PathBuf::from(&pdf_tool_args(&runtime)[1]), staged);
         assert!(!runtime.model_dir.starts_with(&runtime.project_root));
 
         let _ = fs::remove_dir_all(base);

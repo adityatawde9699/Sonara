@@ -485,6 +485,8 @@ mod linux {
 mod tests {
     use super::xdg_trigger;
 
+    // CommandOrControl is Cmd on macOS; the portal is only used on Linux.
+    #[cfg(target_os = "linux")]
     #[test]
     fn accelerators_become_xdg_triggers() {
         assert_eq!(
