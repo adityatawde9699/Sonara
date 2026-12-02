@@ -23,6 +23,8 @@ pub(crate) fn close(_app: &tauri::AppHandle) {}
 
 /// The XDG shortcut-trigger form ("CTRL+ALT+p") of an accelerator, when its
 /// key has a well-known keysym name. `None` lets the desktop ask the user.
+// Only the Linux portal backend registers shortcuts by their XDG trigger.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn xdg_trigger(accelerator: &str) -> Option<String> {
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
     let shortcut: Shortcut = accelerator.parse().ok()?;

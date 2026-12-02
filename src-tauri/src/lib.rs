@@ -50,7 +50,8 @@ use session::{
 use voices::{discover_voices, VoiceInfo, DEFAULT_FALLBACK_VOICE};
 
 const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &["pdf", "txt", "text", "md", "docx", "epub"];
-/// The bundle identifier, as in tauri.conf.json.
+/// The bundle identifier, as in tauri.conf.json (used by the Linux portal).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) const APP_ID: &str = "com.sonara.reader";
 
 #[derive(Default)]

@@ -67,7 +67,15 @@ describe("SettingsModal component", () => {
   it("offers an embedded GGUF provider without an HTTP endpoint field", async () => {
     localStorage.clear();
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (window as any).__TAURI__ = { core: { invoke: vi.fn().mockResolvedValue({ ok: true, state: "UNLOADED" }) } };
+    (window as any).__TAURI__ = {
+      core: {
+        // Answer each command the open Settings asks for in its own shape;
+        // the Memory section, for one, needs its roles list.
+        invoke: vi.fn(async (cmd: string) =>
+          cmd === "memory_usage" ? { availableBytes: null, totalBytes: null, roles: [] } : { ok: true, state: "UNLOADED" },
+        ),
+      },
+    };
     render(
       <SettingsModal
         isOpen={true}
