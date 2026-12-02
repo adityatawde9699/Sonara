@@ -43,6 +43,7 @@ Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); s
 - If Sonara closes while preparing speech, the next launch offers the document again, reusing the passages already made and keeping your place.
 - Retrying a passage after an error continues from where it stopped.
 - A document opened from the file manager while a previous session is restored is no longer replaced by that session.
+- Turning on launch at login failed on accounts that had no `~/.config` folder yet.
 - Release builds of the AppImage could fail to repackage with current appimagetool, which refuses the bundle's unreadable (0700) directories.
 - Security: a web page loaded into Sonara's window could have used Sonara's commands, including reading the open document. Commands now answer only Sonara's own pages, and the window can no longer be navigated away from Sonara.
 - Sonara's data directory (document text, audio, library) is private to your account; it was readable by other accounts on systems with open home directories.

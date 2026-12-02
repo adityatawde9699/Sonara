@@ -944,6 +944,16 @@ pub(crate) fn autostart_enabled(app: &AppHandle) -> Result<bool, String> {
 pub(crate) fn set_autostart(app: &AppHandle, enabled: bool) -> Result<bool, String> {
     use tauri_plugin_autostart::ManagerExt;
     let manager = app.autolaunch();
+    // auto-launch 0.5 creates only the last level of ~/.config/autostart, so
+    // it fails for an account that has no ~/.config yet.
+    #[cfg(target_os = "linux")]
+    if enabled {
+        if let Some(home) = std::env::var_os("HOME") {
+            let directory = std::path::Path::new(&home).join(".config/autostart");
+            std::fs::create_dir_all(&directory)
+                .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
+        }
+    }
     let result = if enabled {
         manager.enable()
     } else {
