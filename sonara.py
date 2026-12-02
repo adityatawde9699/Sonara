@@ -39,6 +39,11 @@ from word_timing import unit_timings
 
 # 2: adds total_units/completed_units/complete to every manifest, and page_count.
 MANIFEST_SCHEMA_VERSION = 2
+# One JSON line per finished passage, after a header line with the manifest's
+# fields; written while synthesis runs and removed once audio_chunks.json is.
+# Rewriting the whole manifest after every passage cost 17 GB of writes for a
+# 3,000-passage book (docs/BENCHMARKS.md, "Following a long synthesis").
+PROGRESS_LOG = "audio_chunks.progress.jsonl"
 
 
 class SonaraError(RuntimeError):
@@ -470,8 +475,15 @@ def _synthesize_plan(
             "chunks": list(manifest_chunks),
         }
 
+    progress_path = output.parent / PROGRESS_LOG
     try:
         with contextlib.ExitStack() as stack:
+            # While the run lasts, the desktop app follows this log; the
+            # manifest itself is written once, when every passage is ready.
+            progress = stack.enter_context(progress_path.open("w", encoding="utf-8"))
+            header = manifest_for(False)
+            del header["chunks"], header["completed_units"]
+            _append_json_line(progress, header)
             combined = None
             if temporary_output is not None:
                 combined = stack.enter_context(wave.open(str(temporary_output), "wb"))
@@ -513,7 +525,7 @@ def _synthesize_plan(
                         **_word_fields(chunk),
                     })
                     chunk_count += 1
-                    _write_json_atomic(output.parent / "audio_chunks.json", manifest_for(False))
+                    _append_json_line(progress, manifest_chunks[-1])
             if chunk_count == 0:
                 raise SonaraError("Narration plan contains no speech units.")
         if temporary_output is not None:
@@ -521,6 +533,7 @@ def _synthesize_plan(
         manifest = manifest_for(True)
         _write_json_atomic(output.with_name("audio_chunks.json"), manifest)
         manifest_committed = True
+        _unlink_optional(progress_path)
         return manifest
     except TtsError as exc:
         _unlink_optional(temporary_output)
@@ -535,6 +548,7 @@ def _synthesize_plan(
         engine.close()
         if not manifest_committed:
             shutil.rmtree(run_chunk_dir, ignore_errors=True)
+            _unlink_optional(progress_path)
 
 
 def _append_to_combined(combined: wave.Wave_write, source: wave.Wave_read, plan, sequence: int) -> None:
@@ -642,6 +656,12 @@ def _copy_file_atomic(source: Path, destination: Path) -> None:
         os.replace(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _append_json_line(handle: Any, value: dict[str, Any]) -> None:
+    """Append one compact JSON line, flushed so a reader sees whole lines."""
+    handle.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
+    handle.flush()
 
 
 def _write_json_atomic(path: Path, value: dict[str, Any]) -> None:

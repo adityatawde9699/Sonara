@@ -32,9 +32,19 @@ Add these GitHub Actions repository secrets before pushing a release tag:
 
 The Windows job signs the frozen Python runtime and staged native tools, and Tauri signs the app and NSIS installer. With the Apple secrets, Tauri signs and notarizes the macOS app and disk image; without them the macOS image is ad hoc signed and published unnotarized, with a notice in the release notes. The release job refuses publication if the Windows secrets are absent for a Windows target, or if the Apple secrets are only partly set. No signed/notarized release or successful clean-runner execution has been observed yet.
 
-Windows packaging is currently blocked, so tag pushes and manual runs default to the `unix` target (Linux plus macOS Apple Silicon). `workflow_dispatch` requires an existing tag and builds that tag's commit; use `target=all` only after the Windows blocker below is resolved. Reruns overwrite assets (`--clobber`) and write a per-target `SHA256SUMS-<target>.txt`.
+Tag pushes and manual runs default to the `unix` target (Linux plus macOS Apple Silicon), because a Windows target cannot publish without the Windows signing secrets. With them configured, use `target=all`. `workflow_dispatch` requires an existing tag and builds that tag's commit. Reruns overwrite assets (`--clobber`) and write a per-target `SHA256SUMS-<target>.txt`.
 
-Windows Poppler and Tesseract downloads are pinned and hash-checked. The pinned Tesseract installer is 5.5.3, while upstream 5.5.4 (released 2026-10-28) fixes security advisories. Update and validate this dependency before publishing Windows installers. SBOMs are generated (`packaging/generate_sbom.py`), and the Rust crate licences are inventoried and checked (`packaging/rust_licenses.py`).
+Windows Poppler is pinned and hash-checked. Windows Tesseract (5.5.5) and its DLLs come from MSYS2 packages pinned in `packaging/windows-tesseract.lock.json`; see `packaging/THIRD_PARTY_RUNTIME.md`. Before a release, run `python packaging/windows_tesseract_lock.py --check` to see whether MSYS2 has moved on, and if it has, regenerate the lock and review its diff. SBOMs are generated (`packaging/generate_sbom.py`), and the Rust crate licences are inventoried and checked (`packaging/rust_licenses.py`).
+
+## Updates
+
+Sonara has no updater; users install a new version over the old one, and their library, settings and positions are kept (each install check verifies this). An automatic updater was investigated and deliberately not added:
+
+- `tauri-plugin-updater` verifies each update with a minisign key whose public half is compiled into the app. Whoever holds the private key can push code to every installation, and losing it strands every installation on its current version. Before adding the plugin there must be: a key generated offline, a backup held outside GitHub, the private key only in the `release` environment (which has required reviewers), and a written rotation and revocation procedure.
+- It would cover only some installs: on Linux it updates the AppImage but not the `.deb`, which belongs to the system package manager, and on macOS it needs a Developer ID signed build, which does not exist yet.
+- If added, it should check only when asked (or with a setting that is off by default), show the version and release notes, and install only after the user agrees, from the GitHub Release whose files are attested.
+
+Until then, the About section shows the installed version, and the Releases page is the update channel.
 
 ## Supported artifact matrix and limitations
 

@@ -8,7 +8,7 @@ import {
   listVoices,
 } from "../lib/tauri";
 
-export const DEFAULT_PIPER_VOICE = "en_US-ryan-medium";
+export const DEFAULT_PIPER_VOICE = "en_US-john-medium";
 export const DEFAULT_KOKORO_VOICE = "af_sarah";
 
 const KEYS = {

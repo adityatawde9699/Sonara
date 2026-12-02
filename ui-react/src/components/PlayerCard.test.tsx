@@ -35,6 +35,7 @@ const defaultPlayerState: PlayerState = {
   isComplete: true,
   isBuffering: false,
   estimatedDuration: 37,
+  reachedEnd: false,
 };
 
 describe("PlayerCard component", () => {
@@ -59,7 +60,7 @@ describe("PlayerCard component", () => {
         onPlaying={vi.fn()}
         onEnded={vi.fn()}
         onCanPlay={vi.fn()}
-        onWaiting={vi.fn()}
+        onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
 
@@ -94,7 +95,7 @@ describe("PlayerCard component", () => {
         onPlaying={vi.fn()}
         onEnded={vi.fn()}
         onCanPlay={vi.fn()}
-        onWaiting={vi.fn()}
+        onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
     fireEvent.click(screen.getByRole("button", { name: /Pause audio narration/i }));
@@ -124,7 +125,7 @@ describe("PlayerCard component", () => {
         onPlaying={vi.fn()}
         onEnded={vi.fn()}
         onCanPlay={vi.fn()}
-        onWaiting={vi.fn()}
+        onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
 
@@ -156,7 +157,7 @@ describe("PlayerCard component", () => {
         onPlaying={vi.fn()}
         onEnded={vi.fn()}
         onCanPlay={vi.fn()}
-        onWaiting={vi.fn()}
+        onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
 
@@ -192,7 +193,7 @@ describe("PlayerCard component", () => {
         onPlaying={vi.fn()}
         onEnded={vi.fn()}
         onCanPlay={vi.fn()}
-        onWaiting={vi.fn()}
+        onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
 
@@ -236,7 +237,7 @@ describe("PlayerCard component", () => {
         onPlaying={vi.fn()}
         onEnded={vi.fn()}
         onCanPlay={vi.fn()}
-        onWaiting={vi.fn()}
+        onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
 
@@ -264,7 +265,7 @@ describe("PlayerCard component", () => {
         onPlay={vi.fn()} onPause={vi.fn()} onSeek={vi.fn()} onSeekChunk={vi.fn()}
         onSpeedChange={vi.fn()} onRetry={vi.fn()} onSkip={vi.fn()}
         onLoadedMetadata={vi.fn()} onTimeUpdate={vi.fn()} onError={vi.fn()}
-        onPlaying={vi.fn()} onEnded={vi.fn()} onCanPlay={vi.fn()} onWaiting={vi.fn()}
+        onPlaying={vi.fn()} onEnded={vi.fn()} onCanPlay={vi.fn()} onWaiting={vi.fn()} onAudioPause={vi.fn()}
       />
     );
     expect(screen.getByText(/Passage 1 of 3 · 1 ready/)).toBeInTheDocument();

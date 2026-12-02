@@ -23,6 +23,8 @@ interface Props {
   onEnded: () => void;
   onCanPlay: () => void;
   onWaiting: () => void;
+  /** The audio element paused (not the pause button). */
+  onAudioPause: () => void;
 }
 
 function formatClock(seconds: number): string {
@@ -52,6 +54,7 @@ export const PlayerCard: FC<Props> = ({
   onEnded,
   onCanPlay,
   onWaiting,
+  onAudioPause,
 }) => {
   const seekRef = useRef<HTMLInputElement>(null);
 
@@ -101,6 +104,7 @@ export const PlayerCard: FC<Props> = ({
         onEnded={onEnded}
         onCanPlay={onCanPlay}
         onWaiting={onWaiting}
+        onPause={onAudioPause}
       />
 
       {/* Transport controls */}

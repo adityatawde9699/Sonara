@@ -15,8 +15,10 @@ const SHORTCUTS = [
   { key: "↓ / [", description: "Decrease listening speed (-0.1×)" },
   { key: "Home", description: "Jump to beginning of document" },
   { key: "End", description: "Jump to end of document" },
+  { key: "Alt + ↓ / ↑", description: "Next or previous heading in the reading view" },
   { key: "A", description: "Open or close the document assistant" },
   { key: "Ctrl / ⌘ + K", description: "Search your library" },
+  { key: "F11", description: "Full screen" },
   { key: "?", description: "Open this keyboard shortcuts cheatsheet" },
   { key: "Esc", description: "Close the open dialog" },
 ];
@@ -52,7 +54,7 @@ export const ShortcutsModal: FC<Props> = ({ isOpen, onClose }) => {
         </div>
 
         <p className="modal-desc">
-          Navigate your document quickly without touching the mouse.
+          Navigate your document quickly without touching the mouse. Shortcuts that work while Sonara is in the background can be turned on in Settings → Desktop.
         </p>
 
         <div className="shortcuts-list">

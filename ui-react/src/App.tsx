@@ -9,6 +9,7 @@ import { HistoryDrawer } from "./components/HistoryDrawer";
 import { AssistantDrawer } from "./components/AssistantDrawer";
 import { NarrationPreviewModal } from "./components/NarrationPreviewModal";
 import { isListeningPhase, useSonara } from "./hooks/useSonara";
+import { useDesktop } from "./hooks/useDesktop";
 import { isModalDialogOpen } from "./hooks/useModalDialog";
 import type { NarrationPreview } from "./lib/tauri";
 import { ArrowLeft, BookOpenText, History, House, Info, Library, Play, Plus, Search, Settings, ShieldCheck, Star, SunMoon, X } from "lucide-react";
@@ -82,6 +83,10 @@ export default function App() {
     sonara.setIsHistoryOpen(false);
     navigate(outcome === "current" ? "reader" : "home");
   };
+  const focusSearch = () => {
+    navigate("library");
+    requestAnimationFrame(() => document.getElementById("global-search-input")?.focus());
+  };
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     try { localStorage.setItem("sonara_theme", theme); } catch { /* storage may be unavailable */ }
@@ -90,13 +95,22 @@ export default function App() {
     const handleGlobalSearch = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLocaleLowerCase() === "k" && !isModalDialogOpen()) {
         event.preventDefault();
-        navigate("library");
-        requestAnimationFrame(() => document.getElementById("global-search-input")?.focus());
+        focusSearch();
       }
     };
     window.addEventListener("keydown", handleGlobalSearch);
     return () => window.removeEventListener("keydown", handleGlobalSearch);
   }, []);
+  const { dragging } = useDesktop({
+    sonara,
+    onOpened: (outcome) => {
+      if (outcome === "failed") return;
+      sonara.setIsHistoryOpen(false);
+      navigate(outcome === "current" ? "reader" : "home");
+    },
+    onOpenLibrary: () => navigate("library"),
+    onQuickSearch: focusSearch,
+  });
   const handleGlobalSearch = (value: string) => {
     setLibraryQuery(value);
     if (value) navigate("library");
@@ -237,6 +251,8 @@ export default function App() {
                 </div>
                 <button className="continue-text-action" type="button" onClick={() => sonara.setIsSettingsOpen(true)}>Review settings</button>
               </aside>
+
+              <p className="about-version">Sonara {__SONARA_VERSION__}</p>
             </section>
           ) : page === "reader" && sonara.session && isListeningPhase(sonara.phase) ? (
             <section className="reader-page"><button className="back-link" type="button" onClick={() => navigate("home")}><ArrowLeft size={16} aria-hidden="true" />Home</button><ReaderPanel
@@ -306,6 +322,7 @@ export default function App() {
                   phase={sonara.phase}
                   documentName={sonara.documentName}
                   statusText={sonara.statusText}
+                  progress={sonara.synthesisProgress}
                   errorText={sonara.errorText}
                   disabled={!sonara.tauriReady}
                   selectedVoiceName={sonara.selectedVoiceName}
@@ -375,10 +392,20 @@ export default function App() {
             onRetry={sonara.retryPassage} onSkip={sonara.skipPassage}
             onLoadedMetadata={sonara.handleLoadedMetadata} onTimeUpdate={sonara.handleTimeUpdate}
             onError={sonara.handleError} onPlaying={sonara.handlePlaying} onEnded={sonara.handleEnded}
-            onCanPlay={sonara.handleCanPlay} onWaiting={sonara.handleWaiting}
+            onCanPlay={sonara.handleCanPlay} onWaiting={sonara.handleWaiting} onAudioPause={sonara.handlePause}
           />
         )}
       </div>
+
+      {dragging && (
+        <div className="drop-overlay" role="status" aria-live="polite">
+          <div className="drop-overlay-card">
+            <Plus size={20} aria-hidden="true" />
+            <strong>Drop to open in Sonara</strong>
+            <span>PDF, Word, EPUB, Markdown or text</span>
+          </div>
+        </div>
+      )}
 
       <ShortcutsModal
         isOpen={sonara.isShortcutsOpen}

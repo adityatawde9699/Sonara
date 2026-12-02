@@ -192,6 +192,25 @@ describe("useSonara player", () => {
     expect(audio.src).toBe(`${BASE}/${SHA}/2`);
   });
 
+  it("counts the pause between passages as playing, so it can be paused and resumed", async () => {
+    const { result } = await renderReadyPlayer();
+    act(() => result.current.seekToChunk(1));
+    vi.useFakeTimers();
+    act(() => result.current.handleEnded());
+    // Shown as playing: the tray and the OS media controls do not flicker to Play.
+    expect(result.current.playerState.isPlaying).toBe(true);
+    act(() => vi.advanceTimersByTime(150));
+    act(() => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(false);
+    act(() => vi.advanceTimersByTime(2000));
+    expect(result.current.playerState.segment).toBe(1);
+    // Resuming waits out the rest of the pause, then plays on.
+    act(() => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(true);
+    act(() => vi.advanceTimersByTime(260));
+    expect(result.current.playerState.segment).toBe(2);
+  });
+
   it("stops at the last passage", async () => {
     const { result } = await renderReadyPlayer();
     act(() => result.current.seekToChunk(2));
@@ -214,6 +233,44 @@ describe("useSonara player", () => {
     act(() => result.current.skipPassage());
     expect(result.current.playerState.segment).toBe(1);
     expect(result.current.playerState.hasError).toBe(false);
+  });
+
+  it("shows a pause it did not ask for, such as the headphones being unplugged", async () => {
+    const { result } = await renderReadyPlayer();
+    setReadyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    await act(async () => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(true);
+    Object.defineProperty(audio, "currentTime", { configurable: true, writable: true, value: 4 });
+    tauri.saveProgress.mockClear();
+    act(() => result.current.handlePause());
+    expect(result.current.playerState.isPlaying).toBe(false);
+    expect(tauri.saveProgress).toHaveBeenCalledWith(expect.objectContaining({ segment: 0, offsetSeconds: 4 }));
+    // Play carries on from the same place.
+    await act(async () => result.current.togglePlayback());
+    expect(result.current.playerState.isPlaying).toBe(true);
+    expect(audio.currentTime).toBe(4);
+  });
+
+  it("leaves the pause at the end of a passage to the ended handler", async () => {
+    const { result } = await renderReadyPlayer();
+    setReadyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    await act(async () => result.current.togglePlayback());
+    Object.defineProperty(audio, "ended", { configurable: true, value: true });
+    act(() => result.current.handlePause());
+    expect(result.current.playerState.isPlaying).toBe(true);
+  });
+
+  it("retries a passage from where it failed", async () => {
+    const { result } = await renderReadyPlayer();
+    setReadyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    await act(async () => result.current.togglePlayback());
+    Object.defineProperty(audio, "currentTime", { configurable: true, writable: true, value: 6.5 });
+    act(() => result.current.handleError());
+    expect(result.current.playerState.canRetry).toBe(true);
+    act(() => result.current.retryPassage());
+    await act(async () => result.current.handleLoadedMetadata());
+    expect(audio.currentTime).toBe(6.5);
+    expect(play).toHaveBeenCalledTimes(2);
   });
 
   it("ignores media events from a stale source", async () => {
@@ -390,6 +447,7 @@ describe("useSonara streaming playback", () => {
       tauri.onProgress!({ jobId: "job", completedChunks: 1, totalChunks: 3, firstChunk: 0, newChunks: [], session: partial(1) });
     });
     expect(hook.result.current.session?.sourceSha256).toBe(SHA);
+    expect(hook.result.current.synthesisProgress).toEqual({ ready: 1, total: 3 });
 
     await act(async () => {
       tauri.onFinished!({ jobId: "job", result: { Err: "Speech generation was cancelled." } });

@@ -1,10 +1,15 @@
 /// <reference types="vitest/config" />
 import react from '@vitejs/plugin-react'
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
+
+// The version Tauri stamps on the installer, shown in About.
+const { version } = JSON.parse(readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8'))
 
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
+  define: { __SONARA_VERSION__: JSON.stringify(version) },
 
   // Clear the terminal on each dev server start
   clearScreen: false,

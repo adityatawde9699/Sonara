@@ -86,3 +86,11 @@ This removes voice-dependent silence from planned pauses, removes level jumps be
 - a small case-sensitive lexicon.
 
 Leave numbers that are ambiguous without context ("in 1500 samples", "3:2", "555-1234") for the voice to read. User pronunciation overrides still take precedence over every automatic rule.
+
+## 2026-12-01: Windows Tesseract from MSYS2, and the voices' terms shown before download
+
+Windows installers were blocked because the only Windows Tesseract installers (upstream and UB-Mannheim) stop at 5.5.3, below the 5.5.4 security fixes. Take Tesseract 5.5.5 from MSYS2's UCRT64 packages instead: a lock file pins every package's SHA-256, and only the DLLs `tesseract.exe` imports are staged. Building Tesseract ourselves was rejected: it would add a C++ toolchain, Leptonica and image-library builds to the release, and the result would be no better attested than MSYS2's builds, whose hashes its package database publishes. Using the MSYS2 installer on the runner (`pacman`) was rejected because it resolves versions at build time; the lock makes the Windows bundle reviewable and repeatable.
+
+The model cards for Ryan (RyanSpeech, CC BY-NC-SA 4.0) and Lessac (Blizzard 2013, research licence) restrict use to non-commercial purposes, yet Ryan is the default voice when installed. The download list states each model's terms (`docs/MODEL_LICENSES.md`). Decided 2026-12-02: Ryan and Lessac are no longer offered, and John (public-domain LibriVox data) is the default. Installed copies are not deleted, since they are the user's files and the user accepted their terms; they stay usable, labelled non-commercial, and rank after John and Bryce. Session manifests that predate the recorded voice are still read as Ryan, the voice they were made with.
+
+No updater is added (see `docs/RELEASE_PROCESS.md`, "Updates"): it needs a signing key plan first.

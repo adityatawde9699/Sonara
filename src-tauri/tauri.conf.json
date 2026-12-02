@@ -16,11 +16,12 @@
         "height": 720,
         "minWidth": 640,
         "minHeight": 520,
-        "resizable": true
+        "resizable": true,
+        "visible": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; media-src 'self' http://127.0.0.1:*; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'"
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; media-src 'self' http://127.0.0.1:*; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; script-src 'self'"
     }
   },
   "bundle": {
@@ -40,10 +41,50 @@
     "linux": {
       "appimage": {
         "bundleMediaFramework": true
+      },
+      "deb": {
+        "desktopTemplate": "linux/sonara.desktop"
       }
     },
     "shortDescription": "Local, private document-to-speech reader",
     "longDescription": "Sonara turns PDF, DOCX, EPUB, and TXT documents into listenable, navigable audio sessions with high-speed local ONNX inference, offline-first privacy, and persistent progress restoration.",
-    "copyright": "Copyright 2026 Sonara Contributors"
+    "copyright": "Copyright 2026 Sonara Contributors",
+    "fileAssociations": [
+      {
+        "ext": ["pdf"],
+        "mimeType": "application/pdf",
+        "description": "PDF document",
+        "role": "Viewer",
+        "name": "PDF document"
+      },
+      {
+        "ext": ["epub"],
+        "mimeType": "application/epub+zip",
+        "description": "EPUB book",
+        "role": "Viewer",
+        "name": "EPUB book"
+      },
+      {
+        "ext": ["docx"],
+        "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "description": "Word document",
+        "role": "Viewer",
+        "name": "Word document"
+      },
+      {
+        "ext": ["md"],
+        "mimeType": "text/markdown",
+        "description": "Markdown document",
+        "role": "Viewer",
+        "name": "Markdown document"
+      },
+      {
+        "ext": ["txt", "text"],
+        "mimeType": "text/plain",
+        "description": "Text document",
+        "role": "Viewer",
+        "name": "Text document"
+      }
+    ]
   }
 }

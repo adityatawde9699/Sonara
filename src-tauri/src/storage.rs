@@ -9,6 +9,7 @@
 //!   embeddings/             assistant retrieval vectors (llm_client.py)
 //!   sessions/<run-id>/      one directory per synthesis run
 //!   current-session         the run id of the session to reopen
+//!   interrupted-job.json    the document being prepared, while it is
 //! ```
 //!
 //! Each run writes only inside its own directory, so a cancelled or failed
@@ -27,6 +28,44 @@ pub(crate) const AUDIO_CACHE_DIR: &str = "audio-cache";
 /// given the app data directory as `SONARA_CACHE_DIR`.
 pub(crate) const EMBEDDING_CACHE_DIR: &str = "embeddings";
 const CURRENT_SESSION_FILE: &str = "current-session";
+const INTERRUPTED_JOB_FILE: &str = "interrupted-job.json";
+const INTERRUPTED_JOB_VERSION: u32 = 1;
+
+/// The document a synthesis job is preparing. Written when the job starts
+/// and removed when it finishes, fails or is cancelled, so one found at
+/// launch means Sonara stopped before the speech was ready.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InterruptedJob {
+    pub version: u32,
+    pub source_path: PathBuf,
+}
+
+pub(crate) fn mark_job_started(app_data: &Path, source_path: &Path) {
+    let job = InterruptedJob {
+        version: INTERRUPTED_JOB_VERSION,
+        source_path: source_path.to_path_buf(),
+    };
+    if let Err(error) =
+        crate::session::atomic_write_json(&app_data.join(INTERRUPTED_JOB_FILE), &job)
+    {
+        eprintln!("sonara: could not record the job in progress: {error}");
+    }
+}
+
+pub(crate) fn mark_job_ended(app_data: &Path) {
+    let _ = fs::remove_file(app_data.join(INTERRUPTED_JOB_FILE));
+}
+
+/// The document of a job that did not end, once: the record is removed as
+/// it is read, so it is offered at one launch only.
+pub(crate) fn take_interrupted_job(app_data: &Path) -> Option<PathBuf> {
+    let path = app_data.join(INTERRUPTED_JOB_FILE);
+    let bytes = fs::read(&path).ok()?;
+    let _ = fs::remove_file(&path);
+    let job: InterruptedJob = serde_json::from_slice(&bytes).ok()?;
+    (job.version == INTERRUPTED_JOB_VERSION).then_some(job.source_path)
+}
 
 pub(crate) fn sessions_dir(app_data: &Path) -> PathBuf {
     app_data.join(SESSIONS_DIR)
@@ -325,8 +364,52 @@ pub(crate) fn remove_run(run_dir: &Path) {
     let _ = fs::remove_dir_all(run_dir);
 }
 
+/// Keep Sonara's data to its user. It holds the text of the documents read,
+/// their audio and the library; created with the default umask the directory
+/// is readable by other accounts wherever home directories are. Only the top
+/// directory needs it: nothing below can be reached without it.
+pub(crate) fn make_private(app_data: &Path) -> Result<(), String> {
+    fs::create_dir_all(app_data)
+        .map_err(|error| format!("Could not prepare Sonara's data directory: {error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(app_data)
+            .map_err(|error| format!("Could not inspect Sonara's data directory: {error}"))?
+            .permissions()
+            .mode();
+        if mode & 0o077 != 0 {
+            fs::set_permissions(app_data, fs::Permissions::from_mode(0o700))
+                .map_err(|error| format!("Could not make Sonara's data private: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(unix)]
+    fn the_data_directory_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("sonara-private-{}", crate::make_job_id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o775)).unwrap();
+        make_private(&root).unwrap();
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        // A new directory is created private too.
+        let fresh = root.join("fresh");
+        make_private(&fresh).unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
     use crate::make_job_id;
 
@@ -453,5 +536,30 @@ mod tests {
         fs::write(root.join(CURRENT_SESSION_FILE), "../../etc").unwrap();
         assert!(load_current_session(&root).is_none());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unfinished_job_is_offered_at_one_launch() {
+        let root =
+            std::env::temp_dir().join(format!("sonara-interrupted-{}", crate::make_job_id()));
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(take_interrupted_job(&root), None);
+        let document = root.join("book.epub");
+        mark_job_started(&root, &document);
+        assert_eq!(take_interrupted_job(&root), Some(document.clone()));
+        assert_eq!(take_interrupted_job(&root), None);
+        // A job that ended leaves nothing to offer.
+        mark_job_started(&root, &document);
+        mark_job_ended(&root);
+        assert_eq!(take_interrupted_job(&root), None);
+        // A record from a newer Sonara is not trusted, but is cleared.
+        fs::write(
+            root.join(INTERRUPTED_JOB_FILE),
+            br#"{"version": 9, "sourcePath": "/x"}"#,
+        )
+        .unwrap();
+        assert_eq!(take_interrupted_job(&root), None);
+        assert!(!root.join(INTERRUPTED_JOB_FILE).exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }

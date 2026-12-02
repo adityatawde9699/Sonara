@@ -90,6 +90,27 @@ checksum = "bb"
         ])
         self.assertEqual([item["purl"] for item in components], ["pkg:pypi/piper-tts@1.8.0"])
 
+    def test_msys2_packages_keep_hashes_and_only_spdx_licences(self):
+        lock = {"packages": [
+            {"name": "mingw-w64-ucrt-x86_64-zlib", "version": "1.4-2", "sha256": "ab" * 32, "licenses": ["spdx:Zlib"]},
+            {"name": "mingw-w64-ucrt-x86_64-libidn2", "version": "2.3.8-5", "sha256": "cd" * 32,
+             "licenses": ["spdx:GPL-2.0-or-later", "spdx:LGPL-3.0-or-later"]},
+            {"name": "mingw-w64-ucrt-x86_64-libiconv", "version": "1.19.1-1", "sha256": "ef" * 32,
+             "licenses": ["spdx:LGPL-2.1-or-later", "documentation:spdx:GPL-3.0-or-later"]},
+            {"name": "mingw-w64-ucrt-x86_64-libpng", "version": "1.6.59-2", "sha256": "01" * 32, "licenses": ["custom"]},
+        ]}
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "lock.json"
+            path.write_text(json.dumps(lock), encoding="utf-8")
+            components = {item["name"].removeprefix("mingw-w64-ucrt-x86_64-"): item for item in generate_sbom.msys2_components(path)}
+        self.assertEqual(components["zlib"]["purl"], "pkg:alpm/msys2/mingw-w64-ucrt-x86_64-zlib@1.4-2?arch=any")
+        self.assertEqual(components["zlib"]["hashes"], [{"alg": "SHA-256", "content": "ab" * 32}])
+        self.assertEqual(components["zlib"]["licenses"], [{"license": {"id": "Zlib"}}])
+        self.assertEqual(components["libidn2"]["licenses"], [{"expression": "GPL-2.0-or-later AND LGPL-3.0-or-later"}])
+        self.assertEqual(components["libiconv"]["licenses"], [{"license": {"id": "LGPL-2.1-or-later"}}])
+        self.assertNotIn("licenses", components["libpng"])
+        self.assertIn("custom", components["libpng"]["description"])
+
     def test_document_is_deterministic_with_unique_references(self):
         components = generate_sbom.npm_components(ROOT / "ui-react" / "package-lock.json")
         components += generate_sbom.voice_components()

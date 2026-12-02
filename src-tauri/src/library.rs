@@ -208,6 +208,28 @@ pub(crate) fn find_source_path(
         .map(|entry| entry.source_path))
 }
 
+/// The hash of the library entry prepared from `source_path`, if the file has
+/// not been modified since that entry was first prepared (an edited file has
+/// a new hash, which only re-extraction can tell).
+pub(crate) fn find_by_source_path(
+    path: &Path,
+    source_path: &Path,
+) -> Result<Option<String>, String> {
+    let modified_ms = fs::metadata(source_path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX));
+    Ok(load_library(path)?
+        .into_iter()
+        .find(|entry| {
+            entry.source_path == source_path
+                || entry.source_path.canonicalize().ok().as_deref() == Some(source_path)
+        })
+        .filter(|entry| modified_ms.is_some_and(|modified| modified <= entry.created_at))
+        .map(|entry| entry.source_sha256))
+}
+
 pub(crate) fn remove_entry(path: &Path, source_sha256: &str) -> Result<(), String> {
     let entries = load_library(path)?
         .into_iter()
@@ -300,6 +322,36 @@ mod tests {
                 .collect(),
             dir: PathBuf::new(),
         }
+    }
+
+    #[test]
+    fn a_file_opened_from_outside_is_matched_only_while_unmodified() {
+        let scratch = Scratch::new();
+        let library = scratch.library();
+        let hash = "cc".repeat(32);
+        let path = scratch.document("opened.md").canonicalize().unwrap();
+        let other = scratch.document("other.md").canonicalize().unwrap();
+        // Prepared after the file was last written: it is the same document.
+        record_session(
+            &library,
+            &session(&hash, "opened.md"),
+            &path,
+            now_millis() + 1000,
+        )
+        .unwrap();
+        assert_eq!(
+            find_by_source_path(&library, &path).unwrap(),
+            Some(hash.clone())
+        );
+        assert_eq!(find_by_source_path(&library, &other).unwrap(), None);
+        // Prepared before the file was written: its hash may be stale.
+        record_session(&library, &session(&hash, "opened.md"), &path, 1).unwrap();
+        let stale = LibraryEntry {
+            created_at: 1,
+            ..load_library(&library).unwrap().remove(0)
+        };
+        save_library(&library, vec![stale]).unwrap();
+        assert_eq!(find_by_source_path(&library, &path).unwrap(), None);
     }
 
     #[test]

@@ -16,6 +16,8 @@ import {
   listLibrary,
   openLibraryDocument,
   clearLibrary,
+  takeOpenedDocument,
+  toggleFullscreen,
 } from "../lib/tauri";
 import { isModalDialogOpen } from "./useModalDialog";
 import { getChunkStarts, useAudioPlayer } from "./useAudioPlayer";
@@ -55,6 +57,15 @@ const COMPOSITE_WIDGETS =
 export function useSonara() {
   const tauriAvailable = isTauriAvailable();
   const [phase, setPhase] = useState<AppPhase>("idle");
+  /** Passages ready of those planned, once the running job reports them. */
+  const [synthesisProgress, setSynthesisProgress] = useState<{ ready: number; total: number } | null>(null);
+  // Settles once the saved session has been restored (or found missing), so
+  // a document opened at launch is shown after it, not replaced by it.
+  const [startup] = useState(() => {
+    let settle = () => {};
+    const restored = new Promise<void>((resolve) => { settle = resolve; });
+    return { restored, settle };
+  });
   const [documentName, setDocumentName] = useState("");
   const [statusText, setStatusText] = useState("Your file stays on this device.");
   const [errorText, setErrorText] = useState(
@@ -126,6 +137,7 @@ export function useSonara() {
 
   const handleSynthesisProgress = useCallback(async (payload: SynthesisProgress) => {
     const { completedChunks, totalChunks } = payload;
+    setSynthesisProgress({ ready: completedChunks, total: totalChunks });
     if (payload.session) {
       await startStreaming(payload.session, totalChunks);
       return;
@@ -199,8 +211,42 @@ export function useSonara() {
     }
   }, [refreshLibrary, session, suspend]);
 
+  /**
+   * Show a document opened from outside the window (command line, Open With,
+   * a second launch or a drop). Rust has already validated and selected it.
+   * Resolves to null when nothing was waiting.
+   */
+  const receiveOpenedDocument = useCallback(async (): Promise<OpenDocumentOutcome | null> => {
+    await startup.restored;
+    let opened;
+    try {
+      opened = await takeOpenedDocument();
+    } catch (error) {
+      setErrorText(String(error));
+      return "failed";
+    }
+    if (!opened) return null;
+    if (opened.isCurrent && sessionRef.current?.sourceSha256 === opened.sourceSha256) {
+      setErrorText("");
+      return "current";
+    }
+    suspend();
+    const others = opened.ignored
+      ? ` · Sonara opens one document at a time, so ${opened.ignored} other ${opened.ignored === 1 ? "file was" : "files were"} not opened`
+      : "";
+    setDocumentName(opened.displayName);
+    setStatusText(opened.origin === "interrupted"
+      ? "Sonara closed before this document's speech was ready · prepare speech to finish it; passages already made are reused"
+      : `${opened.sourceSha256 ? "Prepared before, so most of its speech is cached" : "Opened on this device"} · ready to prepare speech${others}`);
+    setErrorText("");
+    setPhase("selected");
+    phaseRef.current = "selected";
+    return "selected";
+  }, [startup, suspend]);
+
   const beginSynthesis = useCallback(async () => {
     suspend();
+    setSynthesisProgress(null);
     setPhase("synthesizing");
     setStatusText(`Preparing speech with the local ${speechEngine === "kokoro" ? "Kokoro" : "Piper"} voice…`);
     try {
@@ -232,6 +278,11 @@ export function useSonara() {
       // Ctrl/Cmd/Alt combinations belong to the browser and other handlers
       // (Ctrl+A selects, Ctrl+K opens search); only bare keys are shortcuts.
       if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      if (e.key === "F11" && tauriAvailable) {
+        e.preventDefault();
+        void toggleFullscreen().catch(() => undefined);
+        return;
+      }
       // An open dialog owns the keyboard; it handles Escape itself.
       if (isModalDialogOpen()) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
@@ -289,7 +340,7 @@ export function useSonara() {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [phase, session, togglePlayback, seekRelative, seekTo, seekToEnd, adjustSpeed]);
+  }, [phase, session, tauriAvailable, togglePlayback, seekRelative, seekTo, seekToEnd, adjustSpeed]);
 
   // ── Worker events and the saved session ─────────────────────────
 
@@ -356,6 +407,8 @@ export function useSonara() {
         if (savedSession) await showSession(savedSession);
       } catch (error) {
         setErrorText(String(error));
+      } finally {
+        startup.settle();
       }
     };
 
@@ -365,11 +418,12 @@ export function useSonara() {
       unlistenFn?.();
       unlistenProgressFn?.();
     };
-  }, [completeSession, handleSynthesisProgress, openSession, refreshLibrary, showSession, suspend, tauriAvailable]);
+  }, [completeSession, handleSynthesisProgress, openSession, refreshLibrary, showSession, startup, suspend, tauriAvailable]);
 
   return {
     // State
     phase,
+    synthesisProgress,
     documentName,
     statusText,
     errorText,
@@ -414,6 +468,8 @@ export function useSonara() {
     // Actions
     chooseDocument,
     openRecentDocument,
+    receiveOpenedDocument,
+    togglePlayback,
     beginSynthesis,
     cancelSynthesis,
     startPlayback: player.startPlayback,
@@ -434,5 +490,6 @@ export function useSonara() {
     handleEnded: player.handleEnded,
     handleCanPlay: player.handleCanPlay,
     handleWaiting: player.handleWaiting,
+    handlePause: player.handlePause,
   };
 }

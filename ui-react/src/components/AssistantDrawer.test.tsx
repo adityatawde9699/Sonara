@@ -66,6 +66,20 @@ describe("AssistantDrawer component", () => {
     expect(screen.getByText("💡 Key Takeaways")).toBeInTheDocument();
     expect(screen.getByText("🔍 Explain Concepts")).toBeInTheDocument();
     expect(screen.getByText("Ask about this document")).toBeInTheDocument();
+    expect(screen.getByText("Answered on this device.")).toBeInTheDocument();
+  });
+
+  it("says where document passages go when the provider is not on this device", () => {
+    vi.mocked(tauri.loadStoredLlmConfig).mockReturnValueOnce({
+      provider: "openai",
+      endpoint: "https://api.openai.com/v1",
+      model: "gpt-4o-mini",
+    });
+    render(<AssistantDrawer isOpen={true} onClose={vi.fn()} session={null} documentName="notes.pdf" />);
+    expect(screen.getByText(/Passages from this document are sent to/)).toHaveTextContent(
+      "Passages from this document are sent to api.openai.com with each question.",
+    );
+    expect(screen.queryByText("Answered on this device.")).not.toBeInTheDocument();
   });
 
   it("triggers llmSummarize on quick action chip click and displays summary", async () => {

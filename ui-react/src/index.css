@@ -726,6 +726,16 @@ kbd { font-family: var(--font-mono); }
   to { transform: translateX(320%); }
 }
 
+.progress-track span.is-determinate {
+  width: 100%;
+  animation: none;
+  transform-origin: left;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-track span { animation: none; }
+}
+
 .synthesis-row {
   display: flex;
   align-items: center;
@@ -792,6 +802,8 @@ kbd { font-family: var(--font-mono); }
 .recent-empty p { color: var(--text-2); font-size: 13px; }
 
 .privacy-note,
+.about-version { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; margin: 0; }
+
 .about-privacy {
   display: flex;
   align-items: flex-start;
@@ -989,6 +1001,7 @@ kbd { font-family: var(--font-mono); }
 
 .reader-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
@@ -996,7 +1009,7 @@ kbd { font-family: var(--font-mono); }
   border-bottom: 1px solid var(--hair);
 }
 
-.reader-heading-copy { min-width: 0; }
+.reader-heading-copy { flex: 1 1 220px; min-width: 0; }
 .reader-heading-copy h2 {
   overflow: hidden;
   font-size: 16px;
@@ -1008,12 +1021,15 @@ kbd { font-family: var(--font-mono); }
 
 .reader-tools {
   display: flex;
-  flex: 0 0 auto;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
 }
 
 .reader-follow.is-on { border-color: var(--accent); color: var(--accent-ink); }
+.reader-follow-note { margin-left: 2px; color: var(--text-3); font-size: 11px; font-weight: 400; }
 .reader-search { width: 240px; background: var(--bg); }
 .reader-match-count { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 
@@ -1089,6 +1105,146 @@ kbd { font-family: var(--font-mono); }
 .reader-paragraph:hover > .reader-play-from,
 .reader-play-from:focus-visible { opacity: 1; }
 .reader-play-from:hover { background: var(--raised); color: var(--accent-ink); }
+
+/* Document structure. Headings keep the reading face; the hierarchy comes
+   from size and weight, not colour. */
+.reader-paragraph.is-heading {
+  margin: 1.6em 0 0.6em;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.005em;
+}
+.reader-content > .is-heading:first-child,
+.reader-page-marker + .is-heading { margin-top: 0; }
+h3.reader-paragraph { font-size: 1.45em; }
+h4.reader-paragraph { font-size: 1.2em; }
+h5.reader-paragraph,
+h6.reader-paragraph { font-size: 1.05em; }
+.reader-paragraph.is-heading:focus { outline: none; }
+.reader-paragraph.is-heading:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 2px; }
+.reader-markup { color: var(--text-3); font-weight: 400; }
+.reader-paragraph.is-list-item { margin-bottom: 0.4em; padding-left: 1.2em; }
+.reader-paragraph.has-bullet::before {
+  content: "•";
+  position: absolute;
+  left: 0.2em;
+  color: var(--text-3);
+}
+.reader-paragraph.is-quote {
+  padding-left: 1em;
+  border-left: 2px solid var(--hair-strong);
+  color: var(--text-2);
+  font-style: italic;
+}
+.reader-paragraph.is-footnote { color: var(--text-2); font-size: 0.8em; line-height: 1.55; }
+.reader-paragraph.is-table-row {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 16px;
+  margin-bottom: 0;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--hair);
+  font-family: var(--font-ui);
+  font-size: 0.78em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Contents, beside the text. */
+.reader-body.has-outline {
+  display: grid;
+  grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+}
+.reader-outline {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 20px 8px 20px 12px;
+  border-right: 1px solid var(--hair);
+}
+.reader-outline ol { margin: 0; padding: 0; list-style: none; }
+.reader-outline button {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px 6px calc(8px + var(--outline-depth, 0) * 14px);
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.reader-outline button:hover { background: var(--raised); color: var(--text); }
+.reader-outline button[aria-current] { color: var(--accent-ink); background: var(--accent-faint); }
+.reader-outline-label { overflow-wrap: anywhere; }
+.reader-outline-page { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; }
+
+.reader-view-switch { display: inline-flex; }
+.reader-view-switch button {
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--hair-strong);
+  background: var(--raised);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.reader-view-switch button:first-child { border-radius: 8px 0 0 8px; }
+.reader-view-switch button:last-child { border-left: 0; border-radius: 0 8px 8px 0; }
+.reader-view-switch button[aria-pressed="true"] { background: var(--accent-faint); color: var(--accent-ink); }
+.reader-view-switch button:hover { color: var(--text); }
+
+/* The original PDF page. It keeps its own colours: it is the document. */
+.pdf-page-frame { min-width: 0; overflow-x: auto; padding: 32px 32px 40px; }
+.pdf-page {
+  position: relative;
+  max-width: none;
+  margin: 0 auto;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 30%), 0 8px 32px rgb(0 0 0 / 22%);
+}
+.pdf-page img { display: block; width: 100%; height: auto; user-select: none; }
+.pdf-page-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  aspect-ratio: 1 / 1.3;
+  color: #5e554a;
+  font-size: 13px;
+}
+.pdf-region {
+  position: absolute;
+  margin: -3px;
+  padding: 3px;
+  box-sizing: content-box;
+  border-radius: 3px;
+}
+button.pdf-region { cursor: pointer; }
+button.pdf-region:hover { background: rgb(227 155 63 / 10%); }
+button.pdf-region:focus-visible { outline: 2px solid var(--accent); }
+.pdf-region.is-search-match { background: rgb(227 155 63 / 16%); }
+.pdf-region.is-speaking { background: rgb(227 155 63 / 20%); box-shadow: 0 0 0 2px var(--accent); }
+.pdf-region.is-cited { box-shadow: 0 0 0 2px var(--accent); background: rgb(227 155 63 / 26%); }
+
+.reader-page-jump { display: inline-flex; align-items: center; gap: 6px; }
+.reader-page-jump input {
+  width: 4.5em;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  text-align: center;
+}
 
 .reader-footer {
   display: flex;
@@ -1721,6 +1877,15 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
   white-space: nowrap;
 }
 
+.assistant-reach {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.assistant-reach.is-remote { color: var(--accent); }
+.assistant-reach strong { font-weight: 600; }
+
 .assistant-doc-name {
   overflow: hidden;
   margin-top: 2px;
@@ -1917,6 +2082,8 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
   .player-card { grid-template-columns: minmax(0, 1fr); }
   .player-heading { display: none; }
   .reader-content { padding: 32px 24px 40px; font-size: calc(17px * var(--reader-scale, 1)); }
+  .reader-body.has-outline { grid-template-columns: 1fr; }
+  .reader-outline { position: static; max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--hair); }
   .reader-play-from { left: -24px; }
   .llm-form-grid { grid-template-columns: minmax(0, 1fr); }
   .modal-card { padding: 20px; }
@@ -2005,3 +2172,53 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
   .bubble-body.is-streaming > :last-child::after { animation: caret-blink 1s steps(2, start) infinite; }
 }
 @keyframes caret-blink { to { visibility: hidden; } }
+
+/* ── Drop a document onto the window ───────────────────────────── */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgb(18 17 15 / 72%);
+  pointer-events: none;
+}
+html[data-theme="light"] .drop-overlay { background: rgb(247 244 238 / 78%); }
+.drop-overlay-card {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  width: min(420px, 100%);
+  padding: 32px 28px;
+  border: 1.5px dashed var(--accent);
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--text);
+  text-align: center;
+}
+.drop-overlay-card svg { color: var(--accent-ink); }
+.drop-overlay-card strong { font-size: 1rem; font-weight: 600; }
+.drop-overlay-card span { color: var(--text-2); font-size: 0.875rem; }
+
+/* ── Settings → Desktop ────────────────────────────────────────── */
+.desktop-shortcuts { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 8px; }
+.desktop-shortcut { display: grid; grid-template-columns: minmax(140px, 1fr) auto auto; align-items: center; gap: 4px 12px; }
+.desktop-shortcut-name { font-size: 0.875rem; }
+.shortcut-recorder {
+  min-width: 156px;
+  padding: 6px 10px;
+  border: 1px solid var(--hair-strong);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 0.8125rem;
+  text-align: center;
+  cursor: pointer;
+}
+.shortcut-recorder:hover { border-color: var(--accent-soft); }
+.shortcut-recorder.is-recording { border-color: var(--accent); color: var(--accent-ink); }
+.desktop-shortcut-state { grid-column: 1 / -1; color: var(--text-3); font-size: 0.75rem; }
+.desktop-shortcut-state:empty { display: none; }
+.desktop-shortcut-state.is-active { color: var(--positive); }
+.desktop-shortcut-state.is-problem { color: var(--negative); }

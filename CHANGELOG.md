@@ -2,6 +2,53 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
+## Unreleased
+
+Sonara behaves like a desktop application. Verified on Linux (GNOME, Wayland); see docs/DESKTOP_INTEGRATION.md for what has not run yet.
+
+### Added
+
+- A tray icon with playback controls, the open document, and Quit. Closing to the tray is available in Settings → Desktop, and off by default.
+- Open documents from the file manager (Open With and file associations for PDF, EPUB, DOCX, Markdown and text), from the command line, or by dropping them on the window. A second launch hands its file to the running Sonara.
+- Notifications when speech is ready or failed, when a voice download ends, and at the end of a document, only while Sonara is not in front.
+- Optional global shortcuts, off by default. On Wayland the desktop asks you to confirm them.
+- Optional launch at login, off by default, starting in the tray.
+- The OS media controls (MPRIS on Linux) show the document and passage and control playback.
+- F11 toggles full screen.
+- The reading view shows headings, lists, quotes and tables as such, and has a Contents outline (Alt+↓ and Alt+↑ move between headings).
+- PDFs are read page by page, with a Go to page box, and can be shown as the original pages, drawn on this device, with the passage being read outlined. Click a paragraph on the page to listen from it.
+- Settings → Memory shows what Sonara and the programs it started hold in memory, and how much is free (Linux).
+- The assistant says where your question goes: "Answered on this device", or the server that receives passages from the document with each question.
+- Settings → Speech models shows each model's terms before you download it.
+- About shows the installed version.
+- While speech is being prepared, Sonara does not start llama-server or load an embedded model that would not fit in the free memory, and says how much it needs (Linux).
+
+### Changed
+
+- John is the default voice, and Ryan and Lessac are no longer offered for download: their training data is licensed for non-commercial use only (docs/MODEL_LICENSES.md). An installed Ryan or Lessac keeps working and is labelled non-commercial.
+
+- Windows installers bundle Tesseract 5.5.5 (from pinned MSYS2 packages) instead of 5.5.3, which has security advisories. This removes the blocker on Windows releases; they still need the signing certificate.
+
+- Preparing a long document costs the same per passage at the end as at the start: progress is appended to a log instead of rewriting the whole manifest after each passage (17 GB of writes for a 3,000-passage book before).
+- The Piper voice worker no longer grows while it works (about 590 MiB, against 850 MiB and rising after 300 passages).
+- The progress bar fills with the passages ready instead of sliding for the whole run, which kept a fifth of a core busy redrawing the window.
+- Word highlighting with estimated timing (the stock Piper voices and Kokoro) is off until you turn it on, and the button says the timing is estimated. Voices that report word timing still highlight words by default.
+
+### Fixed
+
+- The window opens at the size and state it was closed in.
+- Logging out or `kill` no longer leaves Sonara's work unsaved: SIGTERM, SIGINT and SIGHUP stop the workers and save the window, as closing does.
+- The player no longer shows Play during the pause between passages, and pausing there holds the rest of the pause.
+- Reading pauses when the headphones or other output device go away, instead of carrying on through the speakers, and when the computer goes to sleep (Linux). It stays paused afterwards.
+- If Sonara closes while preparing speech, the next launch offers the document again, reusing the passages already made and keeping your place.
+- Retrying a passage after an error continues from where it stopped.
+- A document opened from the file manager while a previous session is restored is no longer replaced by that session.
+- Turning on launch at login failed on accounts that had no `~/.config` folder yet.
+- Release builds of the AppImage could fail to repackage with current appimagetool, which refuses the bundle's unreadable (0700) directories.
+- Security: a web page loaded into Sonara's window could have used Sonara's commands, including reading the open document. Commands now answer only Sonara's own pages, and the window can no longer be navigated away from Sonara.
+- Sonara's data directory (document text, audio, library) is private to your account; it was readable by other accounts on systems with open home directories.
+- Quitting (or SIGTERM) just as a speech job ended could hang Sonara: updating the tray held a lock the quit was waiting for.
+
 ## v2.1.0 - 2026-11-29
 
 The reading view follows the spoken word, and the assistant writes its answers as you watch. Linux x86_64 and macOS Apple Silicon; Windows installers are still not built. No data migration: 2.1 reads 2.0 data as it is.

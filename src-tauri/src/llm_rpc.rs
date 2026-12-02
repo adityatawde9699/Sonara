@@ -34,6 +34,11 @@ pub(crate) struct LlmConfigInput {
     /// Rust then fills in the endpoints; the worker never sees this flag.
     #[serde(default, skip_serializing)]
     pub managed_server: Option<bool>,
+    /// Set by Rust while speech is being prepared, never by the webview: the
+    /// message the worker refuses with if it would have to load the
+    /// embedded model now (memory.rs).
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub load_refusal: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -403,6 +408,7 @@ mod tests {
             batch_size: None,
             idle_timeout_seconds: None,
             managed_server: None,
+            load_refusal: None,
         };
         let state = AppState::default();
         let result = llm_test_connection_inner(None, &state, config)

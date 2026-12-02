@@ -42,6 +42,10 @@ if (( ${#removed[@]} == 0 )); then
 fi
 rm -f "${removed[@]}"
 printf 'Removed %s\n' "${removed[@]#squashfs-root/}"
+# linuxdeploy leaves the AppDir's directories at 0700. The FUSE mount does
+# not enforce that, but appimagetool (from its November 2026 builds) refuses
+# to package directories other users cannot read.
+chmod -R a+rX squashfs-root
 
 ARCH=x86_64 "$appimagetool" --no-appstream --runtime-file runtime squashfs-root repacked.AppImage >/dev/null
 chmod +x repacked.AppImage

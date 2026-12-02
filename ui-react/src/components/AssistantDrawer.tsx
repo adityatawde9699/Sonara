@@ -1,4 +1,5 @@
 import { type FC, useState, useEffect, useRef } from "react";
+import { ProviderReach } from "./ProviderReach";
 import { useModalDialog } from "../hooks/useModalDialog";
 import {
   type Citation,
@@ -413,6 +414,7 @@ export const AssistantDrawer: FC<Props> = ({
               <p className="assistant-doc-name" title={docTitle}>
                 {docTitle}
               </p>
+              <ProviderReach config={llmConfig} />
             </div>
           </div>
           <div className="assistant-header-actions">

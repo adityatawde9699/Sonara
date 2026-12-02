@@ -6,21 +6,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, DragDropEvent, Emitter, Manager, RunEvent, State, WindowEvent};
 
 mod audio_server;
+mod desktop;
 mod library;
 mod llm_rpc;
 mod llm_server;
+mod memory;
 mod migrate;
 mod models;
+mod pdf_pages;
 mod pickers;
+mod portal;
+mod power;
 mod process_tree;
 mod runtime;
 mod secrets;
 mod session;
+mod shortcuts;
+mod signals;
 mod storage;
 mod voices;
+mod window_state;
 
 use audio_server::AudioServer;
 use library::{LibraryDocument, LIBRARY_FILE};
@@ -42,6 +50,9 @@ use session::{
 use voices::{discover_voices, VoiceInfo, DEFAULT_FALLBACK_VOICE};
 
 const SUPPORTED_DOCUMENT_EXTENSIONS: &[&str] = &["pdf", "txt", "text", "md", "docx", "epub"];
+/// The bundle identifier, as in tauri.conf.json (used by the Linux portal).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) const APP_ID: &str = "com.sonara.reader";
 
 #[derive(Default)]
 struct AppState {
@@ -351,9 +362,24 @@ async fn list_models(app: AppHandle) -> Result<Vec<models::ModelStatus>, String>
 /// `model-download-progress` events. Resolves when it is installed.
 #[tauri::command]
 async fn install_model(app: AppHandle, model: String) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || models::install_model(&app, &model))
-        .await
-        .map_err(|error| format!("Model download task failed: {error}"))?
+    let task_app = app.clone();
+    let name = model.clone();
+    let result =
+        tauri::async_runtime::spawn_blocking(move || models::install_model(&task_app, &name))
+            .await
+            .map_err(|error| format!("Model download task failed: {error}"))?;
+    match &result {
+        Ok(()) => desktop::notify(
+            &app,
+            "Speech model installed",
+            &format!("{model} is ready to use."),
+        ),
+        Err(error) if error != "Download cancelled." => {
+            desktop::notify(&app, "Speech model download failed", error);
+        }
+        Err(_) => {}
+    }
+    result
 }
 
 #[tauri::command]
@@ -379,6 +405,66 @@ async fn get_reader_document(app: AppHandle) -> Result<session::ReaderDocument, 
     })
     .await
     .map_err(|error| format!("Reader document task failed: {error}"))?
+}
+
+/// A picture of page `page` of the open PDF, `width` pixels wide, as PNG
+/// bytes. See pdf_pages.rs.
+#[tauri::command]
+async fn render_pdf_page(
+    app: AppHandle,
+    page: u32,
+    width: u32,
+) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let session =
+            listening_session(&state)?.ok_or_else(|| "No document is open.".to_owned())?;
+        if page == 0 || session.page_count.is_some_and(|count| page > count) {
+            return Err(format!("This document has no page {page}."));
+        }
+        // The library knows where a prepared document came from; a document
+        // still being prepared is the one selected.
+        let source = with_library(&app, |path| {
+            library::find_source_path(path, &session.source_sha256)
+        })
+        .ok()
+        .flatten()
+        .or_else(|| {
+            state
+                .selected_document
+                .lock()
+                .ok()
+                .and_then(|path| path.clone())
+        })
+        .ok_or_else(|| "Sonara does not know where this PDF is.".to_owned())?;
+        let is_pdf = source
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+        if !is_pdf {
+            return Err("Only PDF documents have original pages to show.".to_owned());
+        }
+        pdf_pages::unchanged_since_extraction(
+            &source,
+            &session.dir.join("extracted_document.json"),
+        )?;
+        let runtime = resolve_runtime(Some(&app))?;
+        let scratch = app_data_dir(&app)?.join("page-render");
+        let png = pdf_pages::render(
+            &app.state::<pdf_pages::PageCache>(),
+            &pdf_pages::PageRequest {
+                runtime: &runtime,
+                source: &source,
+                sha256: &session.source_sha256,
+                page,
+                width,
+                scratch: &scratch,
+            },
+        )?;
+        Ok(tauri::ipc::Response::new(png.as_ref().clone()))
+    })
+    .await
+    .map_err(|error| format!("Page drawing task failed: {error}"))?
 }
 
 #[tauri::command]
@@ -508,6 +594,7 @@ fn start_reading(
             storage::remove_run(&output_dir);
             format!("Could not start the Sonara Python worker: {error}")
         })?;
+    storage::mark_job_started(&app_data, &document);
     let child = Arc::new(Mutex::new(child));
     let cancelled = Arc::new(AtomicBool::new(false));
     *active = Some(ActiveJob {
@@ -768,6 +855,17 @@ fn prepare_llm_config(
     if config.api_key.as_deref().is_none_or(str::is_empty) {
         config.api_key = state.api_keys.get(&config.provider);
     }
+    // The worker alone knows whether the embedded model is loaded; it uses
+    // this refusal only if it would have to load the model now.
+    if config.provider == "embedded_llama_cpp" && synthesis_running(state) {
+        if let Some(path) = config.model_path.as_deref().filter(|path| !path.is_empty()) {
+            let context = config.context_size.unwrap_or(memory::DEFAULT_CONTEXT);
+            config.load_refusal = memory::refusal_while_synthesizing(
+                &[(Path::new(path), context)],
+                "loading this model",
+            );
+        }
+    }
     if config.provider == "llama_cpp" && config.managed_server == Some(true) {
         let status = state.llama_servers.status();
         let Some(endpoint) = status.endpoint else {
@@ -782,6 +880,14 @@ fn prepare_llm_config(
         config.embedding_endpoint = status.embedding_endpoint;
     }
     Ok(config)
+}
+
+/// Memory used by Sonara's processes, by role, and the memory free.
+#[tauri::command]
+async fn memory_usage() -> Result<memory::MemoryUsage, String> {
+    tauri::async_runtime::spawn_blocking(memory::usage)
+        .await
+        .map_err(|error| format!("Could not read memory use: {error}"))
 }
 
 #[tauri::command]
@@ -825,12 +931,25 @@ fn llama_server_start(
     let executable = llm_server::find_executable(&app_data_dir(&app)?).ok_or_else(|| {
         "llama-server was not found on PATH. Choose the program in Settings.".to_owned()
     })?;
+    let model = PathBuf::from(model);
+    let embedding_model = embedding_model
+        .filter(|path| !path.trim().is_empty())
+        .map(PathBuf::from);
+    if synthesis_running(&state) {
+        let context = context_size.unwrap_or(memory::DEFAULT_CONTEXT);
+        let mut models = vec![(model.as_path(), context)];
+        if let Some(embedding) = &embedding_model {
+            models.push((embedding.as_path(), context));
+        }
+        if let Some(refusal) = memory::refusal_while_synthesizing(&models, "starting llama-server")
+        {
+            return Err(refusal);
+        }
+    }
     state.llama_servers.start(llm_server::StartRequest {
         executable,
-        model: PathBuf::from(model),
-        embedding_model: embedding_model
-            .filter(|path| !path.trim().is_empty())
-            .map(PathBuf::from),
+        model,
+        embedding_model,
         context_size,
         threads,
     })
@@ -1043,8 +1162,7 @@ fn monitor_worker(
         log_path,
     } = paths;
     let audio_base_url = app.state::<AudioServer>().base_url.clone();
-    let mut published: Option<ReaderSession> = None;
-    let mut last_reported_chunks = 0;
+    let mut progress = session::ProgressReader::default();
 
     let exit_status = loop {
         if !cancelled.load(Ordering::SeqCst) {
@@ -1054,8 +1172,7 @@ fn monitor_worker(
                 &document_path,
                 &output_dir,
                 &audio_base_url,
-                &mut published,
-                &mut last_reported_chunks,
+                &mut progress,
             );
         }
 
@@ -1084,6 +1201,11 @@ fn monitor_worker(
         Ok(_) => load_reader_session(&output_dir, &document_path),
     };
 
+    // Quitting mid-job keeps the record, so the next launch offers the
+    // document again; finishing, failing or cancelling clears it.
+    if !app.state::<desktop::Desktop>().is_shutting_down() {
+        storage::mark_job_ended(&app_data);
+    }
     if let Ok(state) = app.state::<AppState>().inner().active.lock() {
         if state.as_ref().is_some_and(|job| job.id == job_id) {
             drop(state);
@@ -1117,9 +1239,25 @@ fn monitor_worker(
             library::record_session(path, session, &document_path, library::now_millis())
         });
     }
+    match &session_result {
+        Ok(session) => desktop::notify(
+            &app,
+            "Speech is ready",
+            &format!(
+                "{} · {} passages",
+                session.source_name,
+                session.chunks.len()
+            ),
+        ),
+        Err(error) if !cancelled.load(Ordering::SeqCst) => {
+            desktop::notify(&app, "Speech could not be prepared", error);
+        }
+        Err(_) => {}
+    }
     let result =
         session_result.map(|session| FrontendSession::from_session(&session, &audio_base_url));
     let _ = app.emit("synthesis-finished", SynthesisFinished { job_id, result });
+    desktop::refresh_tray(&app);
 }
 
 /// Publish passages the worker has finished since the last poll: extend the
@@ -1130,45 +1268,61 @@ fn publish_new_passages(
     document_path: &Path,
     output_dir: &Path,
     audio_base_url: &str,
-    published: &mut Option<ReaderSession>,
-    last_reported: &mut usize,
+    progress: &mut session::ProgressReader,
 ) {
-    // The manifest is rewritten after each passage; until the first one it
-    // does not exist, and a read that fails is retried on the next poll.
-    let Ok(Some(update)) =
-        session::refresh_partial_session(output_dir, document_path, published.as_ref())
-    else {
+    // Until the worker has written its first line there is nothing to read,
+    // and a line that cannot be read yet is retried on the next poll.
+    let Ok(Some(batch)) = progress.poll(output_dir, document_path) else {
         return;
     };
-    let completed = update.session.chunks.len();
-    if completed <= *last_reported {
+    let Some(header) = progress.header() else {
         return;
-    }
-    let first_event = published.is_none();
-    let new_chunks = update.session.chunks[update.first_new..]
-        .iter()
-        .map(session::FrontendChunk::from_chunk)
-        .collect();
-    let total = update.progress.total.max(completed);
-    if let Ok(mut streaming) = app.state::<AppState>().inner().streaming.lock() {
+    };
+    let completed = batch.progress.completed;
+    let total = batch.progress.total;
+    let first_event = batch.first_new == 0;
+    let Ok(mut streaming) = app.state::<AppState>().inner().streaming.lock() else {
+        return;
+    };
+    // The first event carries the session; later ones only the new passages,
+    // and the streaming session is extended in place rather than copied.
+    let (session, new_chunks) = if first_event {
+        let mut session = header.clone();
+        session.chunks = batch.chunks;
+        let event_session = FrontendSession::from_session(&session, audio_base_url);
         *streaming = Some(StreamingSession {
             job_id: job_id.to_owned(),
             total_chunks: total,
-            session: update.session.clone(),
+            session,
         });
-    }
+        (Some(event_session), Vec::new())
+    } else {
+        let new_chunks = batch
+            .chunks
+            .iter()
+            .map(session::FrontendChunk::from_chunk)
+            .collect();
+        if let Some(run) = streaming.as_mut().filter(|run| run.job_id == job_id) {
+            run.total_chunks = total;
+            run.session.chunks.extend(batch.chunks);
+        }
+        (None, new_chunks)
+    };
+    drop(streaming);
     let event = SynthesisProgress {
         job_id: job_id.to_owned(),
         completed_chunks: completed,
         total_chunks: total,
-        first_chunk: if first_event { 0 } else { update.first_new },
-        new_chunks: if first_event { Vec::new() } else { new_chunks },
-        session: first_event
-            .then(|| FrontendSession::from_session(&update.session, audio_base_url)),
+        first_chunk: batch.first_new,
+        new_chunks,
+        session,
     };
-    *last_reported = completed;
-    *published = Some(update.session);
     let _ = app.emit("synthesis-progress", event);
+}
+
+/// A speech job is running.
+fn synthesis_running(state: &AppState) -> bool {
+    state.active.lock().is_ok_and(|job| job.is_some())
 }
 
 fn clear_streaming(app: &AppHandle, job_id: &str) {
@@ -1220,9 +1374,169 @@ fn terminate_active(app: &AppHandle, job_id: &str) {
     }
 }
 
+// ── Desktop integration ──────────────────────────────────────────────
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopStatus {
+    settings: desktop::DesktopSettings,
+    /// Whether the OS will start Sonara at login (read from the OS).
+    autostart: Option<bool>,
+    autostart_error: Option<String>,
+    tray_available: bool,
+    shortcut_backend: shortcuts::Backend,
+    shortcuts: Vec<desktop::ShortcutStatus>,
+}
+
+fn desktop_status(app: &AppHandle) -> DesktopStatus {
+    let desktop = app.state::<desktop::Desktop>();
+    let (autostart, autostart_error) = match desktop::autostart_enabled(app) {
+        Ok(enabled) => (Some(enabled), None),
+        Err(error) => (None, Some(error)),
+    };
+    DesktopStatus {
+        settings: desktop.settings(),
+        autostart,
+        autostart_error,
+        tray_available: desktop.tray_available(),
+        shortcut_backend: shortcuts::backend(),
+        shortcuts: desktop
+            .shortcut_status
+            .lock()
+            .map(|status| status.clone())
+            .unwrap_or_default(),
+    }
+}
+
+#[tauri::command]
+fn desktop_settings(app: AppHandle) -> DesktopStatus {
+    desktop_status(&app)
+}
+
+/// Save desktop preferences and apply them (shortcuts are re-registered).
+#[tauri::command]
+fn desktop_update_settings(
+    app: AppHandle,
+    settings: desktop::DesktopSettings,
+) -> Result<DesktopStatus, String> {
+    let previous = app.state::<desktop::Desktop>().settings();
+    desktop::save_settings(&app, settings)?;
+    let current = app.state::<desktop::Desktop>().settings();
+    if current.global_shortcuts != previous.global_shortcuts
+        || current.shortcuts != previous.shortcuts
+    {
+        shortcuts::apply(&app);
+    }
+    Ok(desktop_status(&app))
+}
+
+#[tauri::command]
+fn desktop_set_autostart(app: AppHandle, enabled: bool) -> Result<DesktopStatus, String> {
+    desktop::set_autostart(&app, enabled)?;
+    Ok(desktop_status(&app))
+}
+
+/// The webview reports whether audio is playing, for the tray.
+#[tauri::command]
+fn desktop_set_playing(app: AppHandle, playing: bool) {
+    desktop::set_playing(&app, playing);
+}
+
+/// A document opened from outside (command line, Open With, drop), taken once.
+#[tauri::command]
+fn take_opened_document(app: AppHandle) -> Result<Option<desktop::OpenedDocument>, String> {
+    desktop::take_opened(&app)
+}
+
+#[tauri::command]
+fn toggle_fullscreen(app: AppHandle) -> Result<bool, String> {
+    desktop::toggle_fullscreen(&app)
+}
+
+/// The listener reached the end of the open document.
+#[tauri::command]
+fn notify_reading_finished(app: AppHandle, state: State<'_, AppState>) {
+    if let Ok(Some(session)) = listening_session(state.inner()) {
+        desktop::notify(&app, "Finished reading", &session.source_name);
+    }
+    desktop::set_playing(&app, false);
+}
+
+/// Stop everything Sonara started. Runs once, on window close or app exit,
+/// whichever comes first.
+fn shutdown(app: &AppHandle) {
+    if !app.state::<desktop::Desktop>().begin_shutdown() {
+        return;
+    }
+    if let Some(server) = app.try_state::<AudioServer>() {
+        server.stop();
+    }
+    shutdown_llm_worker(app.state::<AppState>().inner());
+    app.state::<AppState>().llama_servers.stop();
+    models::cancel_download(app.state::<models::ModelDownloads>().inner());
+    if let Ok(mut active) = app.state::<AppState>().active.lock() {
+        if let Some(job) = active.take() {
+            job.cancelled.store(true, Ordering::SeqCst);
+            if let Ok(mut child) = job.child.lock() {
+                let _ = stop_worker_tree(&mut child);
+            }
+        }
+    }
+    desktop::shutdown(app);
+}
+
+/// The window shows Sonara's own pages and nothing else. A link dropped on
+/// the window, or anything else that would navigate it, is refused, and not
+/// opened elsewhere either: a page from another origin must never stand in
+/// for Sonara. (The capability already denies such a page every command.)
+fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
+    tauri::plugin::Builder::new("sonara-navigation")
+        .on_navigation(|_, url| {
+            let allowed = is_app_url(url);
+            if !allowed {
+                eprintln!("sonara: refused to navigate the window to {}", url.scheme());
+            }
+            allowed
+        })
+        .build()
+}
+
+/// Sonara's own origin: `tauri://localhost` (Linux, macOS) or
+/// `http(s)://tauri.localhost` (Windows).
+fn is_app_url(url: &tauri::Url) -> bool {
+    match url.scheme() {
+        "tauri" => url.host_str() == Some("localhost"),
+        "http" | "https" => url.host_str() == Some("tauri.localhost"),
+        _ => false,
+    }
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // First, so a second launch hands over its files and exits before it
+    // starts anything of its own.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        let documents = desktop::document_args(&argv, Path::new(&cwd));
+        if documents.is_empty() {
+            desktop::show_window(app);
+        } else {
+            desktop::open_external(app, documents, "instance");
+        }
+    }));
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![desktop::AUTOSTART_ARG]),
+        ))
+        .plugin(shortcuts::plugin());
+    let app = builder
+        .plugin(navigation_guard())
+        .plugin(tauri_plugin_notification::init())
+        .manage(desktop::Desktop::default())
         .manage(AppState::default())
+        .manage(pdf_pages::PageCache::default())
         .manage(models::ModelDownloads::default())
         .invoke_handler(tauri::generate_handler![
             pick_document,
@@ -1239,6 +1553,7 @@ pub fn run() {
             install_model,
             cancel_model_download,
             get_reader_document,
+            render_pdf_page,
             llm_test_connection,
             llm_chat,
             llm_summarize,
@@ -1249,6 +1564,7 @@ pub fn run() {
             llama_server_start,
             llama_server_stop,
             storage_usage,
+            memory_usage,
             clear_cache,
             llm_set_api_key,
             llm_api_key_status,
@@ -1260,7 +1576,14 @@ pub fn run() {
             list_library,
             open_library_document,
             remove_library_document,
-            clear_library
+            clear_library,
+            desktop_settings,
+            desktop_update_settings,
+            desktop_set_autostart,
+            desktop_set_playing,
+            take_opened_document,
+            toggle_fullscreen,
+            notify_reading_finished
         ])
         .setup(|app| {
             if std::env::args().any(|argument| argument == "--sonara-smoke-check") {
@@ -1268,12 +1591,17 @@ pub fn run() {
                 app.handle().exit(0);
                 return Ok(());
             }
+            signals::install(app.handle());
+            power::install(app.handle());
             let lookup_app = app.handle().clone();
             let audio_server = AudioServer::start(Arc::new(move |hash: &str, index: usize| {
                 session_audio_lookup(lookup_app.state::<AppState>().inner(), hash, index)
             }))?;
             app.manage(audio_server);
             let app_data = app.path().app_local_data_dir()?;
+            if let Err(error) = storage::make_private(&app_data) {
+                eprintln!("sonara: {error}");
+            }
             match migrate::migrate_to_v2(&app_data) {
                 Ok(report) if !report.already_current => {
                     eprintln!("sonara: upgraded local data to version 2: {report:?}");
@@ -1305,31 +1633,124 @@ pub fn run() {
                 );
             }
             app.state::<AppState>().llama_servers.set_pid_file(pid_file);
+
+            let handle = app.handle();
+            desktop::init(handle, &app_data);
+            shortcuts::apply(handle);
+            let args: Vec<String> = std::env::args().collect();
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let documents = desktop::document_args(&args, &cwd);
+            let interrupted = storage::take_interrupted_job(&app_data);
+            match interrupted {
+                // A document Sonara stopped preparing comes back, unless the
+                // launch names documents of its own.
+                Some(path) if documents.is_empty() && path.is_file() => {
+                    desktop::open_external(handle, vec![path], "interrupted");
+                }
+                _ => desktop::open_external(handle, documents, "launch"),
+            }
+            desktop::show_on_launch(handle, &args, &app_data);
             Ok(())
         })
         .on_window_event(|window, event| {
-            if matches!(event, WindowEvent::CloseRequested { .. }) {
-                let app = window.app_handle();
-                app.state::<AudioServer>().stop();
-                shutdown_llm_worker(app.state::<AppState>().inner());
-                app.state::<AppState>().llama_servers.stop();
-                models::cancel_download(app.state::<models::ModelDownloads>().inner());
-                if let Ok(mut active) = app.state::<AppState>().active.lock() {
-                    if let Some(job) = active.take() {
-                        job.cancelled.store(true, Ordering::SeqCst);
-                        if let Ok(mut child) = job.child.lock() {
-                            let _ = stop_worker_tree(&mut child);
-                        }
+            let app = window.app_handle();
+            match event {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => desktop::track_window_soon(app),
+                WindowEvent::CloseRequested { api, .. } => {
+                    desktop::save_window(app);
+                    if desktop::close_to_tray(app) {
+                        api.prevent_close();
+                    } else {
+                        shutdown(app);
                     }
                 }
+                WindowEvent::Focused(_) => desktop::refresh_tray(app),
+                // Rust takes dropped files, so the webview never sees a path.
+                WindowEvent::DragDrop(DragDropEvent::Enter { paths, .. }) => {
+                    let _ = app.emit("document-drag", desktop::drag_has_document(paths));
+                }
+                WindowEvent::DragDrop(DragDropEvent::Leave) => {
+                    let _ = app.emit("document-drag", false);
+                }
+                WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+                    let _ = app.emit("document-drag", false);
+                    desktop::open_external(app, paths.clone(), "drop");
+                }
+                _ => {}
             }
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Sonara desktop application failed to start");
+    app.run(|app, event| match event {
+        RunEvent::Exit => shutdown(app),
+        // macOS delivers Open With and Dock drops as file URLs.
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => {
+            let paths = urls
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .collect();
+            desktop::open_external(app, paths, "launch");
+        }
+        _ => {}
+    });
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_window_may_only_show_sonaras_own_pages() {
+        let url = |text: &str| tauri::Url::parse(text).unwrap();
+        assert!(is_app_url(&url("tauri://localhost/index.html#reader")));
+        assert!(is_app_url(&url("http://tauri.localhost/")));
+        assert!(is_app_url(&url("https://tauri.localhost/assets/a.js")));
+        for other in [
+            "http://127.0.0.1:18765/",
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "file:///etc/passwd",
+            "tauri://evil/",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+        ] {
+            assert!(!is_app_url(&url(other)), "{other} must be refused");
+        }
+    }
+
+    /// Every command the handler registers is declared in build.rs, so
+    /// the capability check applies to it, and nothing else is declared.
+    #[test]
+    fn every_command_is_declared_for_the_capability_check() {
+        let source = include_str!("lib.rs");
+        let start = source.find("generate_handler![").unwrap();
+        let end = start + source[start..].find(']').unwrap();
+        let mut registered: Vec<&str> = source[start + "generate_handler![".len()..end]
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect();
+        let build = include_str!("../build.rs");
+        let mut declared: Vec<&str> = build
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"')?.strip_suffix("\","))
+            .collect();
+        registered.sort_unstable();
+        declared.sort_unstable();
+        assert_eq!(registered, declared);
+        let capability = include_str!("../capabilities/default.json");
+        for name in declared {
+            let permission = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                capability.contains(&permission),
+                "{permission} is not granted"
+            );
+        }
+        assert!(
+            !capability.contains("\"remote\""),
+            "no remote origin may call commands"
+        );
+    }
+
     use super::*;
     use std::io::Write;
 

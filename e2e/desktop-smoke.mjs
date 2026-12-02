@@ -216,7 +216,14 @@ async function main() {
       (await run(`return document.querySelector("mark.reader-spoken")?.textContent ?? ""`)).startsWith("The library reopened"));
 
     step("highlighting the spoken word as the passage plays");
-    // Stock Piper voices report no word alignments, so the times are estimated.
+    // Stock Piper voices report no word alignments, so the times are
+    // estimated: off until asked for, and the button says so.
+    const estimated = await run(`const button = [...document.querySelectorAll("button")].find((b) => b.textContent === "Highlight words estimated");
+      if (!button) return null;
+      const before = button.getAttribute("aria-pressed");
+      button.click();
+      return before;`);
+    if (estimated !== "false") throw new Error(`expected an "estimated" word toggle that starts off, got ${estimated}`);
     const seen = [];
     await waitFor("the spoken word to move on", async () => {
       const word = await run(`return document.querySelector("mark.reader-spoken .reader-word")?.textContent ?? ""`);
@@ -225,7 +232,7 @@ async function main() {
     }).catch(async (error) => {
       const state = await run(`const audio = document.querySelector("audio");
         return { time: audio?.currentTime, paused: audio?.paused, mark: document.querySelector("mark.reader-spoken")?.outerHTML,
-          toggle: Boolean([...document.querySelectorAll("button")].find((b) => b.textContent === "Highlight words")) };`);
+          toggle: Boolean([...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("Highlight words")) };`);
       throw new Error(`${error.message}; seen ${JSON.stringify(seen)}; ${JSON.stringify(state)}`);
     });
     const passage = "The library reopened this file, and Piper read it aloud on this device.".split(" ");
@@ -247,7 +254,8 @@ async function main() {
     await run(`document.querySelector(".modal-backdrop")?.click(); return true;`);
     await click("button.rail-nav-item[title='Settings']");
     const storage = await waitFor("storage sizes", async () => {
-      const rows = await run(`return [...document.querySelectorAll(".storage-row")].map((row) => row.innerText.replace(/\\s+/g, " "))`);
+      // The Storage section's rows (the Memory section uses the same layout).
+      const rows = await run(`const title = [...document.querySelectorAll(".settings-section-title")].find((t) => t.textContent === "Storage"); return [...(title?.closest(".settings-section")?.querySelectorAll(".storage-row") ?? [])].map((row) => row.innerText.replace(/\\s+/g, " "))`);
       return rows.length === 3 && rows.every((row) => !row.includes("…")) ? rows : null;
     });
     // Synthesis filled the audio cache and the session.

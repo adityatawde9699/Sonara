@@ -94,6 +94,31 @@ class LlmClientTests(unittest.TestCase):
             manager.shutdown()
         model.close.assert_called_once()
 
+    def test_a_load_refused_while_speech_is_prepared_spares_a_loaded_model(self):
+        import tempfile
+        from dataclasses import replace
+        from pathlib import Path
+        model = MagicMock()
+        model.create_chat_completion.return_value = {"choices": [{"message": {"content": "answer"}}]}
+        factory = MagicMock(return_value=model)
+        manager = EmbeddedModelManager(factory)
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "big.gguf"
+            path.write_bytes(b"GGUFtest model placeholder")
+            config = LlmConfig.from_dict({
+                "provider": "embedded_llama_cpp", "modelPath": str(path), "idleTimeoutSeconds": 3600,
+                "loadRefusal": "Speech is being prepared; try again when it is ready.",
+            })
+            messages = [{"role": "user", "content": "one"}]
+            with self.assertRaisesRegex(RuntimeError, "Speech is being prepared"):
+                manager.complete(config, messages)
+            factory.assert_not_called()
+            # Loaded before speech started: it is used, not refused.
+            manager.complete(replace(config, load_refusal=""), messages)
+            self.assertEqual(manager.complete(config, messages), "answer")
+            self.assertEqual(factory.call_count, 1)
+            manager.shutdown()
+
     def test_embedded_manager_serializes_concurrent_first_use(self):
         import tempfile
         from pathlib import Path

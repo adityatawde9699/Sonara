@@ -183,6 +183,26 @@ class DocumentFormatsTests(unittest.TestCase):
             self.assertIn("Cell A1 | Cell B1", doc.blocks[2].text)
             self.assertIn("Cell A2 | Cell B2", doc.blocks[3].text)
 
+    def test_docx_heading_levels_are_recorded(self):
+        data = create_minimal_docx(
+            paragraphs=[
+                ("Report", "Title"),
+                ("A subtitle", "Subtitle"),
+                ("Methods", "Heading2"),
+                ("Sampling", "Heading3"),
+                ("Body text.", None),
+            ]
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            docx_path = Path(temp) / "levels.docx"
+            docx_path.write_bytes(data)
+            doc = extract_docx_document(docx_path)
+            self.assertEqual(
+                [block.kind_source for block in doc.blocks[:4]],
+                ["docx_heading_style_1", "docx_heading_style_2", "docx_heading_style_2", "docx_heading_style_3"],
+            )
+            self.assertEqual(doc.blocks[4].kind, "paragraph")
+
     def test_docx_invalid_zip_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             docx_path = Path(temp) / "corrupt.docx"

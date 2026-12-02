@@ -10,7 +10,7 @@ on:
         required: true
         type: string
       target:
-        description: Build installers. "unix" is Linux and macOS (Windows packaging is blocked, see docs/RELEASE_PROCESS.md); "all" includes Windows.
+        description: Build installers. "unix" is Linux and macOS; "all" adds Windows, which needs the SONARA_WINDOWS_PFX_* signing secrets (see docs/RELEASE_PROCESS.md).
         required: true
         default: unix
         type: choice
@@ -110,6 +110,14 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: ui-react/package-lock.json
+      # Python 3.14 only stages Windows Tesseract (its tarfile reads zstd);
+      # it does not change the Python the runtime is built with.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'Windows'
+        id: staging-python
+        with:
+          python-version: "3.14"
+          update-environment: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
@@ -136,7 +144,7 @@ jobs:
       - name: Stage Windows Poppler and Tesseract
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./packaging/stage_windows_tools.ps1 -OutputDirectory packaging/staging/sonara/tools
+        run: ./packaging/stage_windows_tools.ps1 -OutputDirectory packaging/staging/sonara/tools -Python "${{ steps.staging-python.outputs.python-path }}"
       - name: Stage Linux Poppler and Tesseract
         if: runner.os == 'Linux'
         run: python packaging/stage_linux_tools.py --output packaging/staging/sonara/tools
@@ -232,6 +240,7 @@ jobs:
             --platform "${{ matrix.platform }}-${{ matrix.arch }}" \
             --cargo-metadata "$RUNNER_TEMP/cargo-metadata.json" \
             --tools packaging/staging/sonara/tools \
+            ${{ runner.os == 'Windows' && '--msys2-lock packaging/windows-tesseract.lock.json' || '' }} \
             --output "release-assets/Sonara-${{ matrix.platform }}-${{ matrix.arch }}.cdx.json"
       - name: Upload installer files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

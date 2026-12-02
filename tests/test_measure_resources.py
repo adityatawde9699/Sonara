@@ -40,3 +40,22 @@ class MeasureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManifestReadyTests(unittest.TestCase):
+    def test_a_running_synthesis_is_read_from_its_progress_log(self):
+        import json
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            manifest = Path(temp) / "audio_chunks.json"
+            self.assertEqual(measure_resources._manifest_ready(manifest), (0, None, []))
+            log = manifest.with_name("audio_chunks.progress.jsonl")
+            lines = [{"total_units": 5}, {"duration_seconds": 1.5}, {"duration_seconds": 2.0}]
+            # The last passage is still being written.
+            log.write_text("".join(json.dumps(line) + "\n" for line in lines) + '{"duration_sec', encoding="utf-8")
+            self.assertEqual(measure_resources._manifest_ready(manifest), (2, 5, [1.5, 2.0]))
+            # Finished: the manifest is written and the log removed.
+            manifest.write_text(json.dumps({"total_units": 3, "chunks": [{"duration_seconds": 1.0}] * 3}), encoding="utf-8")
+            log.unlink()
+            self.assertEqual(measure_resources._manifest_ready(manifest), (3, 3, [1.0, 1.0, 1.0]))

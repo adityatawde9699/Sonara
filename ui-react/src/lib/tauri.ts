@@ -56,6 +56,10 @@ export interface ReaderBlock {
   text: string;
   /** One-based source page, when the extractor recorded one. */
   page?: number | null;
+  /** 1 (top) to 6 for headings; absent for other blocks. */
+  level?: number | null;
+  /** Where the block sits on its PDF page, as fractions: left, top, right, bottom. */
+  region?: [number, number, number, number] | null;
 }
 
 /** "page" for real PDF pages; "section" for the virtual pages of other formats. */
@@ -116,10 +120,8 @@ export interface NarrationPreview {
 }
 
 export const FALLBACK_VOICES: VoiceInfo[] = [
-  { id: "en_US-ryan-medium", name: "Ryan (American Male · Natural)", quality: "medium", language: "en_US", isDefault: true },
-  { id: "en_US-lessac-medium", name: "Lessac (American Female · Expressive)", quality: "medium", language: "en_US", isDefault: false },
+  { id: "en_US-john-medium", name: "John (American Male · LibriVox)", quality: "medium", language: "en_US", isDefault: true },
   { id: "en_US-bryce-medium", name: "Bryce (American Male · Narrative)", quality: "medium", language: "en_US", isDefault: false },
-  { id: "en_US-john-medium", name: "John (American Male · LibriVox)", quality: "medium", language: "en_US", isDefault: false },
 ];
 
 export const PROGRESS_VERSION = 2;
@@ -246,6 +248,8 @@ export interface ModelStatus {
   id: string;
   kind: "piper" | "kokoro";
   label: string;
+  /** What the model card says about its data or weights. */
+  terms: string;
   sizeBytes: number;
   installed: boolean;
 }
@@ -284,6 +288,11 @@ export async function onModelDownloadProgress(
 /** The open document as blocks, matching the passages' source spans. */
 export async function getReaderDocument(): Promise<ReaderDocument> {
   return invoke<ReaderDocument>("get_reader_document");
+}
+
+/** PNG bytes of a page of the open PDF, `width` pixels wide. */
+export async function renderPdfPage(page: number, width: number): Promise<ArrayBuffer> {
+  return invoke<ArrayBuffer>("render_pdf_page", { page, width });
 }
 
 export async function listVoices(): Promise<VoiceInfo[]> {
@@ -535,6 +544,20 @@ export async function storageUsage(): Promise<StorageUsage> {
   return invoke<StorageUsage>("storage_usage");
 }
 
+export type MemoryRole = "app" | "window" | "speech" | "voice" | "assistant" | "llama-server" | "other";
+
+export interface MemoryUsage {
+  /** What the system can give new work; null where Sonara cannot tell. */
+  availableBytes: number | null;
+  totalBytes: number | null;
+  /** Resident memory of Sonara's own processes, by role. */
+  roles: { role: MemoryRole; bytes: number; processes: number }[];
+}
+
+export async function memoryUsage(): Promise<MemoryUsage> {
+  return invoke<MemoryUsage>("memory_usage");
+}
+
 export type CacheKind = "audio" | "embeddings" | "legacy-embeddings";
 
 /**
@@ -634,3 +657,117 @@ export async function getDocumentText(): Promise<string> {
   return invoke<string>("get_document_text");
 }
 
+
+// ── Desktop integration ──────────────────────────────────────────────
+
+/** Actions the tray, an OS-wide shortcut or the OS media controls can request. */
+export type DesktopAction =
+  | "toggle-window"
+  | "play-pause"
+  | "next-passage"
+  | "previous-passage"
+  | "open-document"
+  | "quick-search"
+  | "open-library"
+  | "open-settings"
+  /** Pause if playing; sent before the computer sleeps. */
+  | "pause";
+
+/** Actions that can have an OS-wide shortcut, in display order. */
+export const SHORTCUT_ACTIONS: DesktopAction[] = [
+  "toggle-window",
+  "play-pause",
+  "previous-passage",
+  "next-passage",
+  "open-document",
+  "quick-search",
+];
+
+export const SHORTCUT_LABELS: Record<DesktopAction, string> = {
+  "toggle-window": "Show or hide Sonara",
+  "play-pause": "Play or pause reading",
+  "next-passage": "Next passage",
+  "previous-passage": "Previous passage",
+  "open-document": "Open a document",
+  "quick-search": "Search the library",
+  "open-library": "Open the library",
+  "open-settings": "Open settings",
+  pause: "Pause reading",
+};
+
+export interface DesktopSettings {
+  version: number;
+  closeToTray: boolean;
+  startHiddenAtLogin: boolean;
+  notifications: boolean;
+  globalShortcuts: boolean;
+  /** Action → accelerator such as "CommandOrControl+Alt+P"; "" is unbound. */
+  shortcuts: Partial<Record<DesktopAction, string>>;
+}
+
+export interface ShortcutStatus {
+  action: DesktopAction;
+  description: string;
+  /** The keys in effect: on Wayland, what the desktop actually bound. */
+  accelerator: string;
+  registered: boolean;
+  error: string | null;
+}
+
+export interface DesktopStatus {
+  settings: DesktopSettings;
+  /** Read from the OS; null when it could not be read. */
+  autostart: boolean | null;
+  autostartError: string | null;
+  trayAvailable: boolean;
+  /** "portal": Wayland, where the desktop confirms and may change the keys. */
+  shortcutBackend: "native" | "portal";
+  shortcuts: ShortcutStatus[];
+}
+
+/** A document opened from outside the window: command line, Open With or a drop. */
+export interface OpenedDocument {
+  displayName: string;
+  sourceSha256: string | null;
+  isCurrent: boolean;
+  ignored: number;
+  /** "interrupted": Sonara stopped before this document's speech was ready. */
+  origin: "launch" | "drop" | "instance" | "interrupted";
+}
+
+export async function desktopSettings(): Promise<DesktopStatus> {
+  return invoke<DesktopStatus>("desktop_settings");
+}
+
+export async function desktopUpdateSettings(settings: DesktopSettings): Promise<DesktopStatus> {
+  return invoke<DesktopStatus>("desktop_update_settings", { settings });
+}
+
+export async function desktopSetAutostart(enabled: boolean): Promise<DesktopStatus> {
+  return invoke<DesktopStatus>("desktop_set_autostart", { enabled });
+}
+
+export async function desktopSetPlaying(playing: boolean): Promise<void> {
+  return invoke<void>("desktop_set_playing", { playing });
+}
+
+export async function takeOpenedDocument(): Promise<OpenedDocument | null> {
+  return invoke<OpenedDocument | null>("take_opened_document");
+}
+
+export async function toggleFullscreen(): Promise<boolean> {
+  return invoke<boolean>("toggle_fullscreen");
+}
+
+export async function notifyReadingFinished(): Promise<void> {
+  return invoke<void>("notify_reading_finished");
+}
+
+/** Listen for a backend event; resolves to its unlisten function. */
+export async function onDesktopEvent<T>(event: "desktop-action" | "document-opened" | "document-drag" | "shortcut-status", handler: (payload: T) => void): Promise<() => void> {
+  const listen = getTauriListen();
+  if (!listen) throw new Error("Tauri event API is unavailable.");
+  return listen(event, (raw: unknown) => {
+    handler((raw as { payload: T }).payload);
+  });
+}

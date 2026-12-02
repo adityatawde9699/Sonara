@@ -136,9 +136,25 @@ class RoleStats:
 
 
 def _manifest_ready(path: Path) -> tuple[int, int | None, list[float]]:
-    """(passages ready, passages planned, their durations) from a manifest."""
+    """(passages ready, passages planned, their durations) from a manifest.
+
+    While the run lasts, passages are in the progress log beside it (a
+    header line, then one line per passage); the manifest is written at the end.
+    """
+    progress = path.with_name("audio_chunks.progress.jsonl")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = progress.read_text(encoding="utf-8")
+        # Only whole lines: the last one may be half written.
+        entries = [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines() if line.strip()]
+        if entries:
+            data = dict(entries[0], chunks=entries[1:])
+        else:
+            data = {}
+    except FileNotFoundError:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0, None, []
     except (OSError, ValueError):
         return 0, None, []
     chunks = data.get("chunks") or []

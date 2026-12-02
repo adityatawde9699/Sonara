@@ -1,6 +1,8 @@
 import { type FC, useState, useEffect } from "react";
 import { ApiKeyField } from "./ApiKeyField";
 import { StorageSection } from "./StorageSection";
+import { MemorySection } from "./MemorySection";
+import { DesktopSection } from "./DesktopSection";
 import { LlamaServerPanel } from "./LlamaServerPanel";
 import { useModalDialog } from "../hooks/useModalDialog";
 import { ModelDownloads } from "./ModelDownloads";
@@ -96,7 +98,7 @@ export const SettingsModal: FC<Props> = ({
 
   if (!isOpen) return null;
 
-  const activeVoiceId = selectedVoice || (voices.find((v) => v.isDefault)?.id ?? "en_US-ryan-medium");
+  const activeVoiceId = selectedVoice || (voices.find((v) => v.isDefault)?.id ?? "en_US-john-medium");
 
   const handleProviderChange = (provider: LlmConfig["provider"]) => {
     let defaultEndpoint = "http://localhost:11434/v1";
@@ -257,7 +259,7 @@ export const SettingsModal: FC<Props> = ({
                   </option>
                 ))
               ) : (
-                <option value="en_US-ryan-medium">Ryan (American Male · Natural)</option>
+                <option value="en_US-john-medium">John (American Male · LibriVox)</option>
               )}
             </select>
           </div>
@@ -320,6 +322,8 @@ export const SettingsModal: FC<Props> = ({
             </select>
           </div>
         </div>
+
+        <MemorySection />
 
         {/* AI Assistant */}
         <div className="settings-section">
@@ -489,6 +493,8 @@ export const SettingsModal: FC<Props> = ({
             })}
           </div>
         </div>
+
+        {isTauriAvailable() && <DesktopSection />}
 
         {isTauriAvailable() && <StorageSection />}
 
