@@ -10,7 +10,7 @@ Include the affected commit or version, operating system, component, impact, rep
 
 ## Supported versions
 
-Only the latest release (currently v2.2.0, from the [releases page](https://github.com/adityatawde9699/Sonara/releases)) receives fixes; there is no longer-term support window. Upgrade before reporting if you can, and name the exact version or commit you tested.
+Only the latest release (currently v2.2.2, from the [releases page](https://github.com/adityatawde9699/Sonara/releases)) receives fixes; there is no longer-term support window. Upgrade before reporting if you can, and name the exact version or commit you tested.
 
 ## Maintainer action
 
