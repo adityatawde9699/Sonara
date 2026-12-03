@@ -27,6 +27,8 @@ This file records notable user-facing changes. The `v1.0.0` GitHub release exist
 
 ### Fixed
 
+- Stopping Kokoro takes effect at once instead of after the passage it is reading, for anything that runs Kokoro in the same process (the desktop app already stopped it at once).
+- Kokoro no longer grows in memory while it reads. It went from about 0.9 GiB to 1.6 GiB over an hour of speech; it now stays at about 0.85 GiB, at the same speed.
 - Piper voices whose configuration sets its own tempo (`length_scale`) were read at the default tempo instead.
 - A malformed request stopped the Piper speech worker with an internal error instead of reporting it and carrying on.
 - The assistant's embedded model crashed on most computers. The installers compiled llama.cpp for the build server's processor, including AVX-512 instructions that most laptops and many desktops lack, so the assistant stopped with "Sonara's local LLM worker exited without a response" as soon as it loaded a model. It is now built for a fixed baseline (AVX2 on x86_64), and the Linux build fails if AVX-512 code appears again.

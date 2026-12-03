@@ -959,6 +959,69 @@ def kokoro_language(voice: str) -> tuple[str, str]:
         raise TtsError(f"Kokoro voice {voice!r} has no supported language.") from None
 
 
+class _CancellableSession:
+    """An ONNX Runtime session whose running inference can be stopped.
+
+    kokoro-onnx calls ``session.run`` without run options, so a Kokoro
+    passage could only be cancelled after it finished, which on two slow
+    cores takes about as long as the speech. Every run here uses the current
+    ``RunOptions``; ``terminate()`` sets their terminate flag, which ONNX
+    Runtime checks between graph nodes, and ``rearm()`` gives the next
+    synthesis fresh options. Everything else is the wrapped session's.
+    """
+
+    def __init__(self, session) -> None:
+        import onnxruntime
+
+        self._session = session
+        self._run_options_type = onnxruntime.RunOptions
+        self._options = onnxruntime.RunOptions()
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def run(self, output_names, input_feed, run_options=None):
+        return self._session.run(output_names, input_feed, run_options or self._options)
+
+    def rearm(self) -> None:
+        self._options = self._run_options_type()
+
+    def terminate(self) -> None:
+        self._options.terminate = True
+
+
+def _load_kokoro(kokoro_class, model_path: Path, voices_path: Path):
+    """Load Kokoro with ONNX Runtime's memory pattern off, on a cancellable session.
+
+    Returns ``(kokoro, session)``; ``session`` is a ``_CancellableSession``,
+    or None for a kokoro-onnx without ``from_session``.
+
+    The memory pattern keeps an allocation plan for every input shape, and
+    every passage has a different length, so Kokoro grew from 920 to 1,170 MiB
+    over 300 passages and kept growing (1.6 GiB after an hour of speech).
+    Without it the process stays at 820 MiB at the same speed. Turning off
+    the CPU arena, which helped Piper, made Kokoro use 1.4 GiB, so it is left
+    on (docs/BENCHMARKS.md, "Speech worker memory"). Providers are the ones
+    kokoro-onnx would choose. A kokoro-onnx without ``from_session`` falls back
+    to its own loader.
+    """
+    from_session = getattr(kokoro_class, "from_session", None)
+    if from_session is None:
+        return kokoro_class(str(model_path), str(voices_path)), None
+    import onnxruntime
+    try:
+        from kokoro_onnx.session import resolve_providers
+        providers = resolve_providers()
+    except ImportError:
+        providers = ["CPUExecutionProvider"]
+    options = onnxruntime.SessionOptions()
+    options.enable_mem_pattern = False
+    session = _CancellableSession(
+        onnxruntime.InferenceSession(str(model_path), sess_options=options, providers=providers)
+    )
+    return from_session(session, str(voices_path)), session
+
+
 class KokoroEngine:
     """Optional local Kokoro ONNX adapter. Requires kokoro-onnx and local model files."""
 
@@ -977,7 +1040,7 @@ class KokoroEngine:
             import importlib.metadata
             from kokoro_onnx import Kokoro
             self._runtime_version = importlib.metadata.version("kokoro-onnx")
-            self._kokoro = Kokoro(str(self.model_path), str(self.voices_path))
+            self._kokoro, self._session = _load_kokoro(Kokoro, self.model_path, self.voices_path)
         except Exception as exc:
             raise TtsError(
                 "Kokoro runtime is unavailable. Install kokoro-onnx in Sonara's Python environment (Python 3.10–3.13). "
@@ -997,7 +1060,7 @@ class KokoroEngine:
             minimum_speed=0.5, maximum_speed=2.0,
             supported_controls=("speed", "voice", "sentence pause", "clause pause", "sentence pauses", "joins", "grouping"),
             unsupported_controls=("Piper variation", "speaker diarization", "GPU selection"),
-            supports_inflight_cancellation=False, device="CPU",
+            supports_inflight_cancellation=self._session is not None, device="CPU",
             controls=kokoro_controls(),
         )
         self.cache_identity = ":".join((
@@ -1017,16 +1080,25 @@ class KokoroEngine:
         self._stream_lock.release()
 
     def cancel_active(self) -> None:
-        # kokoro-onnx does not expose cancellation during an inference call.
+        """Stop the inference in progress; the caller's cancel event says why."""
         self._active.set()
+        if self._session is not None:
+            self._session.terminate()
+
+    def _start_request(self, cancel_event: threading.Event) -> None:
+        # Fresh run options first, so a cancel that arrives from here on stops
+        # this request rather than being lost with the previous one's options.
+        if self._session is not None:
+            self._session.rearm()
+        if cancel_event.is_set():
+            raise SynthesisCancelled("Synthesis was cancelled before the next narration unit.")
 
     def close(self) -> None:
         """Release the adapter; Kokoro owns no persistent subprocess."""
         return None
 
     def synthesize_to_wav(self, text: str, speed: float, output_path: Path, cancel_event: threading.Event, timeout_seconds: float) -> AudioFormat:
-        if cancel_event.is_set():
-            raise SynthesisCancelled("Synthesis was cancelled before the next narration unit.")
+        self._start_request(cancel_event)
         if not self.capabilities.minimum_speed <= speed <= self.capabilities.maximum_speed:
             raise TtsError("Kokoro speed must be between 0.5 and 2.0.")
         try:
@@ -1043,6 +1115,10 @@ class KokoroEngine:
         except SynthesisCancelled:
             raise
         except Exception as exc:
+            if cancel_event.is_set():
+                # ONNX Runtime stopped the run because of cancel_active().
+                output_path.unlink(missing_ok=True)
+                raise SynthesisCancelled("Synthesis was cancelled.") from exc
             if "Nothing to synthesize" in str(exc) and "produced no phonemes" in str(exc):
                 # Keep source/audio chunk indices aligned for PDF artifacts such
                 # as table separators that contain no speakable phonemes.
@@ -1113,8 +1189,7 @@ class KokoroEngine:
         """
         if not self.supports_grouped_synthesis or len(texts) != len(output_paths) or len(texts) < 2:
             raise GroupSynthesisUnavailable("Kokoro grouped synthesis needs phoneme timings and at least two units.")
-        if cancel_event.is_set():
-            raise SynthesisCancelled("Synthesis was cancelled before the next narration unit.")
+        self._start_request(cancel_event)
         tokenizer = self._kokoro.tokenizer
         phonemes = [" ".join(tokenizer.phonemize(text, self.lang).split()) for text in texts]
         counts = [sum(1 for character in tokenizer.known(item) if not character.isspace()) for item in phonemes]
@@ -1123,6 +1198,8 @@ class KokoroEngine:
         try:
             audio, sample_rate, timings = self._create(" ".join(phonemes), speed, is_phonemes=True)
         except Exception as exc:
+            if cancel_event.is_set():
+                raise SynthesisCancelled("Synthesis was cancelled.") from exc
             raise GroupSynthesisUnavailable(f"Kokoro could not synthesize the group: {exc}") from exc
         if cancel_event.is_set():
             raise SynthesisCancelled("Synthesis was cancelled.")

@@ -17,6 +17,10 @@
 //   xvfb-run -a node e2e/desktop-smoke.mjs [path/to/sonara-desktop]
 // No npm dependencies: it speaks the W3C WebDriver protocol with fetch.
 //
+// With SONARA_E2E_ENGINE=kokoro it reads with Kokoro (voice af_sarah, or
+// SONARA_E2E_KOKORO_VOICE) instead of Piper; Kokoro must be installed in the
+// checkout (models/kokoro and .cache/kokoro-venv, or SONARA_KOKORO_PYTHON).
+//
 // With SONARA_E2E_LLAMA_GGUF set to a GGUF model, it also starts
 // `llama-server` from PATH and asks the assistant about the document,
 // checking the answer streams into the drawer before it is complete.
@@ -35,6 +39,9 @@ const IDENTIFIER = JSON.parse(readFileSync(join(ROOT, "src-tauri/tauri.conf.json
 const STEP_TIMEOUT_MS = 30_000;
 const SYNTHESIS_TIMEOUT_MS = 240_000;
 const LLAMA_PORT = 18432;
+const ENGINE = process.env.SONARA_E2E_ENGINE ?? "piper";
+if (!["piper", "kokoro"].includes(ENGINE)) throw new Error("SONARA_E2E_ENGINE must be piper or kokoro");
+const KOKORO_VOICE = process.env.SONARA_E2E_KOKORO_VOICE ?? "af_sarah";
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -113,7 +120,18 @@ function checkDataLayout(appData) {
   expect(runs.length === 1, `expected one session run, found ${runs.length}`);
   const run = join(appData, "sessions", runs[0]);
   expect(readFileSync(join(appData, "current-session"), "utf8").trim() === runs[0], "current-session does not name the run");
-  expect(JSON.parse(readFileSync(join(run, "session.json"), "utf8")).version === 2, "session.json is not version 2");
+  const recorded = JSON.parse(readFileSync(join(run, "session.json"), "utf8"));
+  expect(recorded.version === 2, "session.json is not version 2");
+  // The run used the engine asked for, not a fallback: the session says so,
+  // and the audio has that engine's sample rate (Kokoro 24 kHz; the Piper
+  // voices used here 22.05 kHz).
+  const engine = ENGINE === "kokoro" ? "Kokoro" : "Piper";
+  expect(recorded.engine === engine, `session.json names engine ${recorded.engine}, not ${engine}`);
+  if (ENGINE === "kokoro") expect(recorded.voice === KOKORO_VOICE, `session.json names voice ${recorded.voice}`);
+  const wavs = readdirSync(join(run, "chunks"), { recursive: true }).filter((name) => String(name).endsWith(".wav"));
+  expect(wavs.length > 0, "the run has no audio files");
+  const rate = readFileSync(join(run, "chunks", String(wavs[0]))).readUInt32LE(24);
+  expect(rate === (ENGINE === "kokoro" ? 24000 : 22050), `audio is ${rate} Hz`);
   expect(!existsSync(join(run, "speech.wav")), "the desktop run wrote a combined speech.wav");
 }
 
@@ -143,8 +161,17 @@ async function main() {
     };
     const bodyText = () => run("return document.body.innerText");
 
-    step("opening the library seeded by the backend");
     await waitFor("the main window", async () => (await bodyText()).includes("Listen to your documents"));
+    if (ENGINE === "kokoro") {
+      step(`choosing Kokoro (${KOKORO_VOICE})`);
+      // The settings Settings → Speech engine writes; read when the app starts.
+      await run(`localStorage.setItem("sonara_speech_engine", "kokoro");
+        localStorage.setItem("sonara_selected_voice", arguments[0]);
+        location.reload(); return true;`, [KOKORO_VOICE]);
+      await waitFor("the main window after reloading", async () => (await bodyText()).includes("Listen to your documents"));
+    }
+
+    step("opening the library seeded by the backend");
     await click("button[title='Library']");
     await waitFor("the library row", async () => (await bodyText()).includes("smoke-notes.txt"));
 
@@ -153,7 +180,7 @@ async function main() {
     await waitFor("the document to be selected", async () =>
       (await bodyText()).includes("Selected from your library"));
 
-    step("preparing speech with the local Python worker and Piper");
+    step(`preparing speech with the local Python worker and ${ENGINE === "kokoro" ? "Kokoro" : "Piper"}`);
     await click("#start-synthesis");
     // Streaming: the player appears, pointing at passage 1, while later
     // passages are still being synthesized.

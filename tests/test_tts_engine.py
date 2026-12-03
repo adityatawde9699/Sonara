@@ -670,3 +670,78 @@ class EngineSettingsTests(unittest.TestCase):
         self.assertEqual((sent["noise_scale"], sent["noise_w"], sent["length_scale"]), (0.75, 0.3, 1.1))
         self.assertNotEqual(default.cache_identity, tuned.cache_identity)
         self.assertEqual({c.name for c in tuned.capabilities.controls}, {"length_scale", "noise_scale", "noise_w", "sentence_pauses"})
+
+
+class KokoroSessionTests(unittest.TestCase):
+    """Kokoro's ONNX session is built with the memory pattern off (Phase 10)."""
+
+    def test_session_is_built_without_the_memory_pattern(self):
+        import onnxruntime
+
+        made = {}
+
+        class FakeKokoro:
+            @classmethod
+            def from_session(cls, session, voices_path):
+                made["session"], made["voices"] = session, voices_path
+                return "kokoro"
+
+        def fake_session(path, sess_options=None, providers=None):
+            made["path"], made["options"], made["providers"] = path, sess_options, providers
+            return "session"
+
+        with patch.object(onnxruntime, "InferenceSession", fake_session):
+            loaded, session = tts_engine._load_kokoro(FakeKokoro, Path("/m/kokoro.onnx"), Path("/m/voices.bin"))
+        self.assertEqual(loaded, "kokoro")
+        self.assertIs(made["session"], session)
+        self.assertEqual((made["path"], session._session, made["voices"]), ("/m/kokoro.onnx", "session", "/m/voices.bin"))
+        self.assertFalse(made["options"].enable_mem_pattern)
+        # The CPU arena stays on: off, Kokoro used more memory, not less.
+        self.assertTrue(made["options"].enable_cpu_mem_arena)
+        self.assertTrue(made["providers"])
+
+    def test_an_older_kokoro_onnx_uses_its_own_loader(self):
+        class OldKokoro:
+            def __init__(self, model, voices):
+                self.args = (model, voices)
+
+        loaded, session = tts_engine._load_kokoro(OldKokoro, Path("/m/a.onnx"), Path("/m/b.bin"))
+        self.assertEqual(loaded.args, ("/m/a.onnx", "/m/b.bin"))
+        self.assertIsNone(session)
+
+    def test_a_running_inference_sees_the_terminate_flag(self):
+        import time
+
+        class SlowSession:
+            _model_path = "/m/kokoro.onnx"
+
+            def run(self, output_names, inputs, run_options=None):
+                # Like ONNX Runtime: stop between nodes once terminate is set.
+                for _ in range(500):
+                    if run_options is not None and run_options.terminate:
+                        raise RuntimeError("Exiting due to terminate flag being set to true.")
+                    time.sleep(0.01)
+                return ["audio"]
+
+        session = tts_engine._CancellableSession(SlowSession())
+        self.assertEqual(session._model_path, "/m/kokoro.onnx")
+        outcome = {}
+
+        def infer():
+            started = time.monotonic()
+            try:
+                session.run(None, {})
+            except RuntimeError as exc:
+                outcome["error"] = str(exc)
+            outcome["seconds"] = time.monotonic() - started
+
+        thread = threading.Thread(target=infer)
+        thread.start()
+        time.sleep(0.05)
+        session.terminate()
+        thread.join(2)
+        self.assertIn("terminate", outcome["error"])
+        self.assertLess(outcome["seconds"], 1.0)
+        # The next request runs with fresh options.
+        session.rearm()
+        self.assertEqual(session.run(None, {}), ["audio"])

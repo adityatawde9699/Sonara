@@ -194,3 +194,32 @@ class RetrievalEvaluationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LongDocumentSetTests(unittest.TestCase):
+    """The long-document question set is well formed, and only scores its own text."""
+
+    FIXTURE = Path(__file__).parent / "fixtures" / "retrieval" / "wizard-of-oz.json"
+
+    def test_the_set_is_well_formed(self):
+        data = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        self.assertRegex(data["document"]["sha256"], r"^[0-9a-f]{64}$")
+        self.assertTrue(data["document"]["url"].startswith("https://"))
+        cases = data["cases"]
+        self.assertGreaterEqual(len(cases), 30)
+        self.assertEqual(len({case["question"] for case in cases}), len(cases))
+        for case in cases:
+            # nomic's query prefix is chosen by the question mark.
+            self.assertTrue(case["question"].endswith("?"), case["question"])
+            self.assertIn(case["kind"], {"lexical", "numeric", "paraphrase"})
+            self.assertTrue(case["answer_phrase"].strip())
+
+    def test_another_document_is_refused(self):
+        import retrieval_eval
+
+        with tempfile.TemporaryDirectory() as temp:
+            other = Path(temp) / "other.txt"
+            other.write_text("Not the book.\n", encoding="utf-8")
+            with patch("sys.stderr"):
+                status = retrieval_eval.main(["--document", str(other), "--cases", str(self.FIXTURE)])
+        self.assertEqual(status, 2)

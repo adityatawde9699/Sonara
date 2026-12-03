@@ -16,6 +16,12 @@ Usage:
       --embedding-model nomic-embed-text         # adds vector and hybrid rankings
   python retrieval_eval.py --document notes.txt --cases cases.json
       # cases.json: [{"question": "...", "answer_phrase": "...", "kind": "..."}]
+      # or {"document": {"sha256": "...", ...}, "cases": [...]}: the document
+      # must then match that SHA-256, so answers are scored on the right text.
+
+A long real document: tests/fixtures/retrieval/wizard-of-oz.json has 32
+questions on The Wonderful Wizard of Oz (Project Gutenberg #55, 223
+passages); the file gives the URL of the text, which is not bundled.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import hashlib
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -144,8 +151,16 @@ def main(argv: list[str] | None = None) -> int:
     if bool(args.document) != bool(args.cases):
         parser.error("--document and --cases go together")
     if args.document:
-        passages = chunk_document(args.document.read_text(encoding="utf-8"))
+        data = args.document.read_bytes()
         raw = json.loads(args.cases.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            expected = raw.get("document", {}).get("sha256")
+            if expected and hashlib.sha256(data).hexdigest() != expected:
+                print(f"retrieval_eval: {args.document} is not the document these questions were written for "
+                      f"(SHA-256 {expected}); download it from {raw['document'].get('url', 'its source')}", file=sys.stderr)
+                return 2
+            raw = raw["cases"]
+        passages = chunk_document(data.decode("utf-8"))
         cases = [RetrievalCase(item["question"], item["answer_phrase"]) for item in raw]
         kinds = {item["question"]: item.get("kind", "lexical") for item in raw}
     else:

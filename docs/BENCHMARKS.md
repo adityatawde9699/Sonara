@@ -19,7 +19,7 @@ Measured with `packaging/measure_resources.py`, which runs a command and samples
 | Kokoro, 16 threads | 58.9 min | 12 min 14 s | 4.8× | 5.0 s | 0 | 1.59 GiB |
 | Kokoro, low-end (first 30 paragraphs) | 9.9 min | 9 min 41 s | 1.02× | 21.0 s | 2, 6.9 s in all (longest 4.6 s) | 1.01 GiB |
 
-Peak memory is the whole tree: Sonara's Python worker (about 60 MiB) plus the Piper worker, or the one Kokoro process. Kokoro's memory grows over a long run (1.0 GiB after 10 minutes of audio, 1.6 GiB after an hour); it is within the 4 GiB limit in both runs.
+Peak memory is the whole tree: Sonara's Python worker (about 60 MiB) plus the Piper worker, or the one Kokoro process. Kokoro's memory grew over a long run (1.0 GiB after 10 minutes of audio, 1.6 GiB after an hour); it was within the 4 GiB limit in both runs, and since 2026-12-03 it stays at about 0.85 GiB (see "Speech worker memory").
 
 **Pass mark** (from the 2.0 plan): no buffering pauses with Piper on the low-end setup. **Met:** the listener never waits, and Piper finishes the document 23 minutes into a 53-minute listen. Kokoro on the same setup runs at about real time and pauses twice in ten minutes; it is usable on two cores but not smooth, so four or more cores are recommended for Kokoro.
 
@@ -119,7 +119,19 @@ The worker now appends each passage to `audio_chunks.progress.jsonl` and writes 
 | Memory pattern off | 584 / 592 / 593 / 593 MiB | 41–42× |
 | CPU arena off | about 260 MiB | 35–36× (15 % slower) |
 
-The memory pattern keeps a plan for every input shape, and every passage has a different length. Sonara's Piper worker now loads the voice with it off: same speed, and memory stops growing (in the app, 550 → 1,072 MiB over 90 s before, 550 → 590 MiB after). Turning off the arena saves another 330 MiB at 15 % of the speed; it is not used, as it would cost the low-end setup its margin. Kokoro was not measured (kokoro-onnx is not installed on this host) and is unchanged.
+The memory pattern keeps a plan for every input shape, and every passage has a different length. Sonara's Piper worker now loads the voice with it off: same speed, and memory stops growing (in the app, 550 → 1,072 MiB over 90 s before, 550 → 590 MiB after). Turning off the arena saves another 330 MiB at 15 % of the speed; it is not used, as it would cost the low-end setup its margin.
+
+**Kokoro** (2026-12-03), the same test: 300 passages of 4 to 45 words, `af_heart`, kokoro-onnx 0.6.1, ONNX Runtime on the CPU, one process. Default and memory pattern off were run twice.
+
+| ONNX Runtime session | Resident memory after 75 / 150 / 225 / 300 passages | Peak | Speed |
+|---|---|---|---|
+| Default (as kokoro-onnx loads it) | 922 / 1,038 / 1,147 / 1,166 MiB, still growing (repeat: 932 / 1,048 / 1,157 / 1,176) | 1.19 GiB | 4.9–5.1× real time |
+| Memory pattern off | 819 / 821 / 821 / 821 MiB (repeat identical) | 840 MiB | 5.1× |
+| CPU arena off | 1,434 MiB throughout | 1.68 GiB | 5.0× |
+
+The cause is the same as Piper's, and so is the fix: Sonara now builds Kokoro's session itself with the memory pattern off (`_load_kokoro` in `tts_engine.py`, through kokoro-onnx's `from_session`, on the providers kokoro-onnx would choose). Memory stops growing after the first passages at the same speed, about 350 MiB less by 300 passages; the hour-long run above grew to 1.6 GiB. Unlike Piper, turning off Kokoro's CPU arena costs memory rather than saving it, so the arena stays on. Measured again through the shipped loader: 809 / 811 / 811 / 811 MiB, peak 830 MiB.
+
+**Kokoro cancellation.** kokoro-onnx runs the model without run options, so a cancelled Kokoro passage used to finish before synthesis stopped. Sonara's session now passes `RunOptions` and sets their terminate flag on cancel (`_CancellableSession`). On a 162-word passage, `SynthesisStream.close()` returned 0.02 s after the cancel, against 20.2 s when the flag is not set (measured while the machine was also busy; on two slow cores a long passage takes about as long as its speech). In the desktop app Cancel already stopped Kokoro at once, by ending the worker process; this matters for everything that runs in the same process.
 
 ### Language model memory
 
@@ -289,7 +301,34 @@ Raw Piper chunks peak at full scale. The finished chunks leave headroom and no l
 | Vector only | 0.50 | 0.92 | 1.00 | 0.69 | 1.00 |
 | Hybrid (reciprocal rank fusion) | 0.83 | 1.00 | 1.00 | 0.91 | 1.00 |
 
-The vector and hybrid rows used `llama-server --embedding --pooling mean` with Llama-3.2-1B-Instruct Q4_K_M, a chat model rather than an embedding model, because no embedding model was available on this host. They show that the code path works and that fusion helps even with weak vectors. They are not a quality measurement of a proper embedding model such as nomic-embed-text; run `retrieval_eval.py --embedding-endpoint … --embedding-model …` with the model you use.
+The vector and hybrid rows used `llama-server --embedding --pooling mean` with Llama-3.2-1B-Instruct Q4_K_M, a chat model rather than an embedding model, because no embedding model was available on this host. They show that the code path works and that fusion helps even with weak vectors.
+
+**With an embedding model** (2026-12-03): nomic-embed-text v1.5, Q8_0 GGUF (146 MB, SHA-256 `3e24342164b3…a544c3b7`), served by `llama-server` b8681 with `--embedding --pooling mean -c 2048 -t 4`; the server held 180 MiB. Sonara sends nomic's task prefixes (`search_query: ` for questions, `search_document: ` for passages) when the model name contains "nomic-embed-text".
+
+| Ranking | recall@1 | recall@3 | recall@5 | MRR | Paraphrase recall@3 |
+|---|---|---|---|---|---|
+| Vector only, nomic with prefixes (as Sonara sends) | 0.83 | 1.00 | 1.00 | 0.92 | 1.00 |
+| Hybrid, nomic with prefixes (as Sonara sends) | 0.96 | 1.00 | 1.00 | 0.98 | 1.00 |
+| Vector only, nomic without prefixes | 0.96 | 1.00 | 1.00 | 0.98 | 1.00 |
+| Hybrid, nomic without prefixes | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+
+A real embedding model lifts vector recall@1 from 0.50 to 0.83 and hybrid from 0.83 to 0.96, and every question is answered in the top 3. Without the prefixes nomic ranked three more questions first. That is three questions on one ten-passage document, against the way the model was trained and evaluated, so Sonara keeps the prefixes; the long document below shows them helping.
+
+**A long real document** (2026-12-03): *The Wonderful Wizard of Oz* (Project Gutenberg #55, 42,700 words, 223 passages, SHA-256 `969bffab…20be75`) with 32 labelled questions written for it (`tests/fixtures/retrieval/wizard-of-oz.json`: 12 lexical, 10 numeric or name, 10 paraphrase). Every answer phrase is quoted from the text, and all but five occur in one passage only. The book is not bundled; the file gives its URL and the evaluation refuses another edition. Same server and model as above.
+
+| Ranking | recall@1 | recall@3 | recall@5 | MRR | Lexical recall@3 | Paraphrase recall@3 |
+|---|---|---|---|---|---|---|
+| BM25 | 0.66 | 0.88 | 0.91 | 0.78 | 1.00 | 0.70 |
+| Vector, nomic with prefixes | 0.72 | 0.84 | 0.88 | 0.80 | 0.75 | 0.90 |
+| Hybrid, nomic with prefixes (as Sonara sends) | 0.72 | 0.88 | 0.94 | 0.81 | 0.92 | 0.80 |
+| Vector, nomic without prefixes | 0.56 | 0.81 | 0.88 | 0.70 | 0.67 | 0.90 |
+| Hybrid, nomic without prefixes | 0.56 | 0.84 | 0.94 | 0.72 | 0.92 | 0.70 |
+
+- **A long document is harder.** BM25's recall@1 drops from 0.79 on the ten-passage set to 0.66, and three of ten paraphrases are not in its top 5 ("Which insects were sent to attack the travellers?" against "a swarm of black bees").
+- **The two rankings fail differently**, which is why Sonara fuses them. Vectors find 9 of 10 paraphrases in the top 3 but lose lexical questions whose answer is a short line of dialogue ("Where was the Wizard born?" against "I was born in Omaha—"); BM25 finds every lexical question. Hybrid answers 94 % of questions in the top 5, against 91 % and 88 %, and misses only two.
+- **nomic's prefixes help here**: recall@1 0.72 against 0.56, in both vector and hybrid. Sonara keeps sending them.
+
+Reproduce: download the text from the URL in the fixture, start `llama-server -m nomic-embed-text-v1.5.Q8_0.gguf --embedding --pooling mean --port 9955`, then `retrieval_eval.py --document pg55.txt --cases tests/fixtures/retrieval/wizard-of-oz.json --embedding-endpoint http://127.0.0.1:9955/v1 --embedding-model nomic-embed-text-v1.5`.
 
 BM25 misses two paraphrases in the top 5 ("Were there any injuries at work?" against "no reportable safety incidents"; "Did the organisation make a surplus?" against the income figures). That is the expected weakness of keyword ranking. Ten passages and 24 questions are a regression check, not a benchmark; on a long document recall@k is harder to reach.
 

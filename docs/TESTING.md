@@ -33,11 +33,13 @@ Not verified: listener judgement of the voice profiles, normalization rules, or 
 5. checks that the library shows the finished document;
 6. checks the data version 2 layout on disk: the upgraded library and its backup, the moved cache, one run directory named by `current-session` with a version 2 `session.json`, no `reader-output/`, and no combined `speech.wav`.
 
+It also checks that the run used the engine asked for: `session.json` names the engine (and the voice for Kokoro), and the audio has that engine's sample rate. With `SONARA_E2E_ENGINE=kokoro` (voice `af_sarah`, or `SONARA_E2E_KOKORO_VOICE`) the same steps run with Kokoro; it needs `models/kokoro` and `.cache/kokoro-venv` in the checkout and passed on 2026-12-03. The CI job runs Piper only.
+
 The CI job `e2e` runs it under Xvfb after downloading the Ryan voice and checking its pinned hashes. The test found a real race: when progress was restored before the player's `<audio>` element mounted, the passage never loaded (about one run in six). Fixed with a ref callback that loads the pending passage on mount (`useAudioPlayer.attachAudio`), with a unit test that fails without the fix.
 
 ### Retrieval and long-document summaries
 
-`retrieval_eval.py` reports recall@1/3/5 and MRR per ranking (BM25; vector and hybrid when given `--embedding-endpoint`) on a bundled labelled set, or on your own document with `--document` and `--cases`. `tests/test_retrieval.py` holds BM25 to perfect recall@3 on the set's lexical and numeric questions; paraphrases are reported, not asserted. Measured numbers are in `docs/BENCHMARKS.md` §7. Map-reduce summarization is tested with a fake model for section coverage, the 8-section cap, the coverage note and the time budget. It has not been judged against a human-written summary.
+`retrieval_eval.py` reports recall@1/3/5 and MRR per ranking (BM25; vector and hybrid when given `--embedding-endpoint`) on a bundled labelled set, or on your own document with `--document` and `--cases`. `tests/fixtures/retrieval/wizard-of-oz.json` is a long real document's set: 32 questions on Project Gutenberg's *The Wonderful Wizard of Oz*, which is downloaded rather than bundled and checked by SHA-256. `tests/test_retrieval.py` holds BM25 to perfect recall@3 on the set's lexical and numeric questions; paraphrases are reported, not asserted. Measured numbers are in `docs/BENCHMARKS.md` §7. Map-reduce summarization is tested with a fake model for section coverage, the 8-section cap, the coverage note and the time budget. It has not been judged against a human-written summary.
 
 ### Process trees and orphaned workers
 

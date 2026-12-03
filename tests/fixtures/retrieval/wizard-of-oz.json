@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "document": {
+    "title": "The Wonderful Wizard of Oz, L. Frank Baum (1900), Project Gutenberg eBook #55",
+    "url": "https://www.gutenberg.org/cache/epub/55/pg55.txt",
+    "sha256": "969bffab7740d4d8a0bac332d78bd0152ad4a40a2efc52f06c74a9bb6120be75",
+    "note": "Public domain in the USA. Not bundled: download it and pass it with --document. Answer phrases are quoted from this file; another edition may word them differently."
+  },
+  "cases": [
+    {"kind": "lexical", "question": "What did the Wizard mix with bran to make the Scarecrow's brains?", "answer_phrase": "pins and needles"},
+    {"kind": "lexical", "question": "What was the Tin Woodman's new heart stuffed with?", "answer_phrase": "stuffed with sawdust"},
+    {"kind": "lexical", "question": "What did the Wizard pour into a dish to give the Lion courage?", "answer_phrase": "green-gold dish"},
+    {"kind": "lexical", "question": "What did Dorothy throw over the Wicked Witch of the West?", "answer_phrase": "bucket of water"},
+    {"kind": "lexical", "question": "What did the Kalidahs look like?", "answer_phrase": "bodies like bears"},
+    {"kind": "lexical", "question": "Where was the Wizard born?", "answer_phrase": "born in Omaha"},
+    {"kind": "lexical", "question": "What was the china milkmaid doing?", "answer_phrase": "milking a china cow"},
+    {"kind": "lexical", "question": "How do the Silver Shoes carry you somewhere?", "answer_phrase": "knock the heels together"},
+    {"kind": "lexical", "question": "What was the princess Gayelette's palace built from?", "answer_phrase": "blocks of ruby"},
+    {"kind": "lexical", "question": "Where did Dorothy live with Uncle Henry and Aunt Em?", "answer_phrase": "Kansas prairies"},
+    {"kind": "lexical", "question": "What did the Lion offer to kill so Dorothy could have breakfast?", "answer_phrase": "kill a deer"},
+    {"kind": "lexical", "question": "What did the Queen of the Field Mice ask each mouse to bring?", "answer_phrase": "long piece of string"},
+    {"kind": "numeric", "question": "How many crows did the Scarecrow kill?", "answer_phrase": "forty crows"},
+    {"kind": "numeric", "question": "How many wolves did the Tin Woodman kill?", "answer_phrase": "forty wolves"},
+    {"kind": "numeric", "question": "How many legs did the monster in the forest have?", "answer_phrase": "eight of these long legs"},
+    {"kind": "numeric", "question": "How many passages did Dorothy follow the green girl through?", "answer_phrase": "seven passages"},
+    {"kind": "numeric", "question": "How long was the bag of green silk for the balloon?", "answer_phrase": "more than twenty feet long"},
+    {"kind": "numeric", "question": "How many days did it take to sew the balloon?", "answer_phrase": "three days to sew"},
+    {"kind": "numeric", "question": "How many times can the owner of the Golden Cap command the Winged Monkeys?", "answer_phrase": "command the Winged Monkeys three times"},
+    {"kind": "numeric", "question": "How many eyes did the Wicked Witch of the West have?", "answer_phrase": "had but one eye"},
+    {"kind": "numeric", "question": "What was the name of the princess who lived in the north?", "answer_phrase": "Her name was Gayelette"},
+    {"kind": "numeric", "question": "How many flights of stairs did Dorothy climb to reach her room in the Palace?", "answer_phrase": "three flights of stairs"},
+    {"kind": "paraphrase", "question": "Where could the family hide if a big storm came?", "answer_phrase": "cyclone cellar"},
+    {"kind": "paraphrase", "question": "How could the witch in the west see so far?", "answer_phrase": "powerful as a telescope"},
+    {"kind": "paraphrase", "question": "How did the little man make his voice seem to come from the head?", "answer_phrase": "ventriloquist"},
+    {"kind": "paraphrase", "question": "Which insects were sent to attack the travellers?", "answer_phrase": "black bees"},
+    {"kind": "paraphrase", "question": "Why was the straw man left behind in the middle of the water?", "answer_phrase": "stuck fast in the mud"},
+    {"kind": "paraphrase", "question": "What creature was the tiger afraid of?", "answer_phrase": "like a great spider"},
+    {"kind": "paraphrase", "question": "What happened to the striped beasts when the log was cut?", "answer_phrase": "dashed to pieces on the sharp rocks"},
+    {"kind": "paraphrase", "question": "How was the flying bag made to rise without gas?", "answer_phrase": "fill it with hot air"},
+    {"kind": "paraphrase", "question": "What did the wicked woman look like after she got wet?", "answer_phrase": "melting away like brown sugar"},
+    {"kind": "paraphrase", "question": "What did the girl find around her when she woke up in the grass?", "answer_phrase": "thousands of mice"}
+  ]
+}
