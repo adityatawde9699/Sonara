@@ -328,6 +328,20 @@ A real embedding model lifts vector recall@1 from 0.50 to 0.83 and hybrid from 0
 - **The two rankings fail differently**, which is why Sonara fuses them. Vectors find 9 of 10 paraphrases in the top 3 but lose lexical questions whose answer is a short line of dialogue ("Where was the Wizard born?" against "I was born in Omaha—"); BM25 finds every lexical question. Hybrid answers 94 % of questions in the top 5, against 91 % and 88 %, and misses only two.
 - **nomic's prefixes help here**: recall@1 0.72 against 0.56, in both vector and hybrid. Sonara keeps sending them.
 
+**A long non-fiction document** (2026-12-03): the *Boy Scouts Handbook* (1911; Project Gutenberg #29558, 130,000 words, 745 passages, SHA-256 `f6ba6ea0…120b4791`), a manual of rules, knots, nature study, camping, signalling and first aid, with 33 labelled questions (`tests/fixtures/retrieval/boy-scouts-handbook.json`: 12 lexical, 11 numeric or name, 10 paraphrase). Same model and server; the server held 260 MiB.
+
+| Ranking | recall@1 | recall@3 | recall@5 | MRR | Numeric recall@3 | Paraphrase recall@3 |
+|---|---|---|---|---|---|---|
+| BM25 | 0.76 | 0.88 | 0.88 | 0.83 | 1.00 | 0.60 |
+| Vector, nomic with prefixes | 0.70 | 0.88 | 0.88 | 0.78 | 0.73 | 1.00 |
+| Hybrid, nomic with prefixes (as Sonara sends) | 0.70 | 0.79 | 0.94 | 0.79 | 0.73 | 0.70 |
+| Vector, nomic without prefixes | 0.61 | 0.82 | 0.88 | 0.74 | 0.64 | 1.00 |
+| Hybrid, nomic without prefixes | 0.70 | 0.82 | 0.94 | 0.78 | 0.73 | 0.70 |
+
+- **On a manual, keyword search is best at the very top.** Exact facts ("How many patrols make up a troop?", "what does 25 mean?") are where vectors fail, and fusion lets their misses push the right passage from first to fourth or fifth. Hybrid is lower than BM25 at recall@1 and @3 here.
+- **What the assistant uses is the top 6.** `select_context_passages` gives the model up to six passages (within the context budget) in document order, so their order inside the six does not matter; recall@5 is the closest measure. There hybrid is best on all three documents: 1.00, 0.94 and 0.94, against BM25's 0.92, 0.91 and 0.88 and vectors' 1.00, 0.88 and 0.88. Fusion stays the design; the two paraphrases it still misses on the manual ("smelling salts", "the most dangerous mushrooms") are worded far from both rankings.
+- **nomic's prefixes help again** for vectors (recall@1 0.70 against 0.61) and do not change hybrid's recall@5.
+
 Reproduce: download the text from the URL in the fixture, start `llama-server -m nomic-embed-text-v1.5.Q8_0.gguf --embedding --pooling mean --port 9955`, then `retrieval_eval.py --document pg55.txt --cases tests/fixtures/retrieval/wizard-of-oz.json --embedding-endpoint http://127.0.0.1:9955/v1 --embedding-model nomic-embed-text-v1.5`.
 
 BM25 misses two paraphrases in the top 5 ("Were there any injuries at work?" against "no reportable safety incidents"; "Did the organisation make a surplus?" against the income figures). That is the expected weakness of keyword ranking. Ten passages and 24 questions are a regression check, not a benchmark; on a long document recall@k is harder to reach.

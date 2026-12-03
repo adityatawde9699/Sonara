@@ -91,8 +91,8 @@ jobs:
   e2e:
     name: Desktop end-to-end smoke test
     # Drives the real app through WebDriver (tauri-driver + WebKitWebDriver):
-    # library reopen, Piper synthesis by the Python worker, and passage audio
-    # from the loopback server. See e2e/desktop-smoke.mjs.
+    # library reopen, Piper and then Kokoro synthesis by the Python worker, and
+    # passage audio from the loopback server. See e2e/desktop-smoke.mjs.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -145,6 +145,30 @@ jobs:
       - name: Run the desktop integration test
         # A private session bus: the single-instance hand-over and MPRIS use D-Bus.
         run: dbus-run-session -- xvfb-run --auto-servernum node e2e/desktop-integration.mjs
+      # Kokoro: the same smoke test with the other engine, on the build above.
+      # kokoro-onnx needs Python 3.10–3.13, so it gets its own environment,
+      # where a checkout's Sonara looks for it (.cache/kokoro-venv).
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: kokoro-python
+        with:
+          python-version: "3.12"
+      - name: Prepare the Kokoro Python runtime
+        run: |
+          "${{ steps.kokoro-python.outputs.python-path }}" -m venv .cache/kokoro-venv
+          .cache/kokoro-venv/bin/python -m pip install -r requirements.txt kokoro-onnx==0.6.1
+      # The model is 338 MB. The cache key is the downloader, which pins each
+      # file's size and SHA-256; the install step below checks them either way
+      # and downloads only a missing or different file.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: models/kokoro
+          key: kokoro-model-${{ hashFiles('model_downloads.py') }}
+      - name: Install Kokoro and check its pinned hashes
+        run: .venv/bin/python model_downloads.py install kokoro --dest models/kokoro
+      - name: Run the desktop smoke test with Kokoro
+        env:
+          SONARA_E2E_ENGINE: kokoro
+        run: xvfb-run --auto-servernum node e2e/desktop-smoke.mjs
 
   desktop-other-platforms:
     name: Desktop build and Rust tests (${{ matrix.os }})

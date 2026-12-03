@@ -200,9 +200,15 @@ class LongDocumentSetTests(unittest.TestCase):
     """The long-document question set is well formed, and only scores its own text."""
 
     FIXTURE = Path(__file__).parent / "fixtures" / "retrieval" / "wizard-of-oz.json"
+    FIXTURES = sorted((Path(__file__).parent / "fixtures" / "retrieval").glob("*.json"))
 
     def test_the_set_is_well_formed(self):
-        data = json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(self.FIXTURES), 2)
+        for fixture in self.FIXTURES:
+            with self.subTest(fixture.name):
+                self._check(json.loads(fixture.read_text(encoding="utf-8")))
+
+    def _check(self, data):
         self.assertRegex(data["document"]["sha256"], r"^[0-9a-f]{64}$")
         self.assertTrue(data["document"]["url"].startswith("https://"))
         cases = data["cases"]
