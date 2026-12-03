@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from unittest.mock import patch
 
-from audio_processing import speech_level_dbfs
+from audio_processing import speech_level_dbfs, spoken_word_count
 from document import Document, DocumentBlock, SourceBox
 from narration import build_narration_plan
 import tts_engine
@@ -49,6 +49,13 @@ def make_plan(text="First sentence. Second sentence. Third sentence.", *, separa
         notes=(),
     )
     return build_narration_plan(document)
+
+
+def fake_speech(text: str) -> bytes:
+    """A steady tone 0.4 s per spoken word: audio that passes validation and has no edge silence to trim."""
+    words = max(1, spoken_word_count(text))
+    tone = 0.3 * np.sin(2 * np.pi * 220 * np.arange(int(FORMAT.sample_rate * 0.4 * words)) / FORMAT.sample_rate)
+    return (tone * 32767).astype("<i2").tobytes()
 
 
 class FakeEngine:
@@ -99,7 +106,7 @@ class FakeEngine:
             output.setnchannels(FORMAT.channels)
             output.setsampwidth(FORMAT.sample_width_bytes)
             output.setframerate(FORMAT.sample_rate)
-            output.writeframes(b"\0\0" * 2205)
+            output.writeframes(fake_speech(text))
         return FORMAT
 
     def cancel_active(self):
@@ -156,7 +163,10 @@ class SynthesisStreamTests(unittest.TestCase):
         self.assertEqual([chunk.unit_id for chunk in chunks], [unit.id for unit in plan.units])
         self.assertEqual([chunk.source_text for chunk in chunks], [unit.source_text for unit in plan.units])
         self.assertTrue(all(chunk.audio_format == FORMAT for chunk in chunks))
-        self.assertTrue(all(chunk.duration_seconds == 0.1 for chunk in chunks))
+        self.assertEqual(
+            [round(chunk.duration_seconds, 3) for chunk in chunks],
+            [round(len(fake_speech(unit.spoken_text)) / 2 / FORMAT.sample_rate, 3) for unit in plan.units],
+        )
         self.assertTrue(all(not chunk.wav_path.exists() for chunk in chunks))
 
     def test_first_chunk_is_available_while_later_unit_is_still_synthesizing(self):
@@ -341,6 +351,96 @@ class PiperProfileTests(unittest.TestCase):
             self.assertIn("noise=(0.75, 0.85)", engine.cache_identity)
             self.assertIsNone(default.noise_scales)
             self.assertIn("sentence_pause_ms=200", default.cache_identity)
+
+
+class PiperSentencePauseStyleTests(PiperProfileTests):
+    def test_punctuation_style_sends_its_table_and_changes_only_its_own_cache_key(self):
+        sent = {}
+
+        class FakeClient:
+            def synthesize(self, request_id, text, speed, variation, output_path, **kwargs):
+                sent.update(kwargs)
+                with wave.open(str(output_path), "wb") as output:
+                    output.setnchannels(1)
+                    output.setsampwidth(2)
+                    output.setframerate(22050)
+                    output.writeframes(b"\1\0" * 100)
+                return {"sample_rate": 22050, "channels": 1, "sample_width_bytes": 2}
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.dict(tts_engine.PINNED_PIPER_VOICES, clear=True):
+                fixed = self._engine(root, "en_US-john-medium", "voice_default")
+                model = root / "en_US-john-medium.onnx"
+                styled = PiperEngine(model, sentence_pauses="punctuation")
+                with self.assertRaises(ValueError):
+                    PiperEngine(model, sentence_pauses="dramatic")
+            styled._get_worker = lambda cancel_event: FakeClient()
+            styled.synthesize_to_wav("Why? Yes.", 1.0, root / "out.wav", threading.Event(), 5)
+            # john's 230 ms sentence pause, scaled like the passage pauses.
+            self.assertEqual(sent["sentence_pauses_ms"], {"": 230, ".": 230, "?": 322, "!": 276})
+            self.assertNotIn("sentence_pauses=", fixed.cache_identity)
+            self.assertTrue(styled.cache_identity.startswith(fixed.cache_identity))
+            self.assertNotEqual(styled.cache_identity, fixed.cache_identity)
+            self.assertIsNone(fixed.sentence_pause_table)
+
+
+class ValidationRetryTests(unittest.TestCase):
+    class TakesEngine(FakeEngine):
+        """Returns scripted takes in order: "silent", "clipped" or "ok"."""
+
+        def __init__(self, takes):
+            super().__init__()
+            self.takes = list(takes)
+
+        def synthesize_to_wav(self, text, speed, output_path, cancel_event, timeout_seconds):
+            self.calls.append((text, speed))
+            take = self.takes.pop(0) if self.takes else "ok"
+            audio = fake_speech(text)
+            if take == "silent":
+                audio = bytes(len(audio))
+            elif take == "clipped":
+                samples = np.frombuffer(audio, dtype="<i2").astype(np.int32) * 4
+                audio = np.clip(samples, -32768, 32767).astype("<i2").tobytes()
+            with wave.open(str(output_path), "wb") as output:
+                output.setnchannels(FORMAT.channels)
+                output.setsampwidth(FORMAT.sample_width_bytes)
+                output.setframerate(FORMAT.sample_rate)
+                output.writeframes(audio)
+            return FORMAT
+
+    def one_unit_plan(self):
+        return make_plan("The cohort was followed for twelve weeks.")
+
+    def test_a_silent_take_is_retried_and_the_good_take_is_kept(self):
+        engine = self.TakesEngine(["silent", "ok"])
+        chunks = read_all(SynthesisStream(engine, self.one_unit_plan(), prefetch_chunks=1))
+        self.assertEqual(len(engine.calls), 2)
+        self.assertEqual((chunks[0].synthesis_attempts, chunks[0].audio_issues), (2, ()))
+
+    def test_audio_that_stays_silent_is_an_error_not_a_skipped_passage(self):
+        engine = self.TakesEngine(["silent", "silent"])
+        with self.assertRaisesRegex(TtsError, "unusable audio twice.*silent"):
+            read_all(SynthesisStream(engine, self.one_unit_plan(), prefetch_chunks=1))
+
+    def test_clipping_that_persists_is_kept_and_reported(self):
+        engine = self.TakesEngine(["clipped", "clipped"])
+        chunks = read_all(SynthesisStream(engine, self.one_unit_plan(), prefetch_chunks=1))
+        self.assertEqual((chunks[0].synthesis_attempts, chunks[0].audio_issues), (2, ("clipped",)))
+
+    def test_good_audio_is_synthesized_once_and_validation_can_be_turned_off(self):
+        engine = self.TakesEngine([])
+        read_all(SynthesisStream(engine, self.one_unit_plan(), prefetch_chunks=1))
+        self.assertEqual(len(engine.calls), 1)
+        engine = self.TakesEngine(["silent"])
+        chunks = read_all(SynthesisStream(engine, self.one_unit_plan(), prefetch_chunks=1, validate_audio=False))
+        self.assertEqual((len(engine.calls), chunks[0].synthesis_attempts), (1, 1))
+
+
+def _read(path):
+    with wave.open(str(path), "rb") as audio:
+        samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype="<i2").astype(np.float32) / 32768
+        return samples, audio.getframerate()
 
 
 class VoiceIntegrityTests(unittest.TestCase):

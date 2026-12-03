@@ -7,11 +7,13 @@ import numpy as np
 
 from audio_processing import (
     DEFAULT_FINISH,
+    analyze_speech,
     apply_fades,
     finish_wav,
     match_level,
     speech_level_dbfs,
     trim_silence,
+    validate_speech,
 )
 
 RATE = 22050
@@ -106,3 +108,44 @@ class FadeAndFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnalysisAndValidationTests(unittest.TestCase):
+    def codes(self, samples, text, speed=1.0):
+        return [issue.code for issue in validate_speech(analyze_speech(samples, RATE), text, speed)]
+
+    def test_pauses_between_speech_are_measured_and_short_dips_are_not(self):
+        samples = np.concatenate([silence(100), tone(600), silence(50), tone(400), silence(300), tone(500), silence(200)])
+        stats = analyze_speech(samples, RATE)
+        # The 50 ms dip is a closure inside a word; edge silence is not a pause.
+        self.assertEqual(len(stats.pauses_ms), 1)
+        self.assertAlmostEqual(stats.pauses_ms[0], 300, delta=20)
+        self.assertAlmostEqual(stats.speech_seconds, 1.55, delta=0.03)
+        self.assertAlmostEqual(stats.duration_seconds, 2.15, delta=0.001)
+
+    def test_normal_speech_has_no_issues(self):
+        samples = np.concatenate([tone(1500), silence(250), tone(1500)])
+        self.assertEqual(self.codes(samples, "The trial enrolled four hundred twelve patients in total."), [])
+
+    def test_missing_speech_is_fatal_unless_the_text_has_nothing_to_say(self):
+        issues = validate_speech(analyze_speech(silence(500), RATE), "Three words here.")
+        self.assertEqual([(issue.code, issue.fatal) for issue in issues], [("silent", True)])
+        # A table separator row has no phonemes and is meant to be silent.
+        self.assertEqual(self.codes(silence(100), "| --- | --- |"), [])
+        self.assertEqual(self.codes(np.zeros(0, dtype=np.float32), "..."), [])
+
+    def test_audio_far_too_short_for_its_words_is_truncated(self):
+        text = "one two three four five six seven eight nine ten eleven twelve"
+        self.assertEqual(self.codes(tone(500), text), ["truncated"])
+        # The same audio is plausible for a sentence a quarter as long, and
+        # the limit scales with the speed setting.
+        self.assertEqual(self.codes(tone(500), "one two three four"), [])
+        self.assertEqual(self.codes(tone(1200), text, speed=2.0), [])
+
+    def test_stalls_and_clipping_are_reported_as_non_fatal(self):
+        stalled = np.concatenate([tone(1000), silence(3500), tone(1000)])
+        clipped = np.clip(tone(2000, amplitude=1.5), -1.0, 1.0)
+        for samples, code in ((stalled, "long_silence"), (clipped, "clipped")):
+            with self.subTest(code=code):
+                issues = validate_speech(analyze_speech(samples, RATE), "A short sentence of speech.")
+                self.assertEqual([(issue.code, issue.fatal) for issue in issues], [(code, False)])

@@ -140,6 +140,128 @@ def float_to_pcm16(samples: np.ndarray) -> bytes:
     return (np.clip(np.round(samples * 32767.0), -32768, 32767)).astype("<i2").tobytes()
 
 
+# ── Measurement and validation ───────────────────────────────────────
+#
+# Speech activity: a 10 ms frame is speech when it is within 40 dB of the
+# loudest frame and above -60 dBFS. Gaps shorter than 80 ms are closures
+# inside words (stops, plosives), not pauses.
+_ACTIVITY_BELOW_PEAK_DB = 40.0
+_ACTIVITY_FLOOR_DBFS = -60.0
+_MIN_PAUSE_MS = 80
+# A sample this close to full scale was clipped by the engine's int16 conversion.
+_CLIP_LEVEL = 32766 / 32768
+
+# Validation thresholds, checked against the evaluation corpus
+# (narration_eval.py, docs/BENCHMARKS.md section 8): no clip of any installed
+# Piper or Kokoro voice is flagged. There, speech runs at 2.1 to 4.2 words
+# per second of speech at speed 1, so 9 leaves a margin of two; the longest
+# pause, planned or from the engine, is under 1 s, against a limit of 3 s.
+MAX_WORDS_PER_SPEECH_SECOND = 9.0
+MIN_WORDS_FOR_RATE_CHECK = 4
+MIN_SPEECH_SECONDS = 0.05
+MAX_INTERNAL_SILENCE_MS = 3000
+MAX_CLIPPED_FRACTION = 0.001
+
+
+@dataclass(frozen=True)
+class SpeechStats:
+    """Objective measurements of one synthesized utterance."""
+
+    duration_seconds: float
+    speech_seconds: float
+    level_dbfs: float | None
+    peak_dbfs: float
+    clipped_fraction: float
+    # Silent runs between speech, in milliseconds, in order; edges excluded.
+    pauses_ms: tuple[int, ...]
+
+    @property
+    def longest_pause_ms(self) -> int:
+        return max(self.pauses_ms, default=0)
+
+
+@dataclass(frozen=True)
+class AudioIssue:
+    """A validation finding. A fatal issue means the audio cannot stand in for its text."""
+
+    code: str
+    fatal: bool
+    detail: str
+
+
+def analyze_speech(samples: np.ndarray, sample_rate: int) -> SpeechStats:
+    """Measure duration, active speech, level, clipping and internal pauses."""
+    duration = len(samples) / sample_rate if sample_rate else 0.0
+    if len(samples) == 0:
+        return SpeechStats(0.0, 0.0, None, -120.0, 0.0, ())
+    peak = float(np.max(np.abs(samples)))
+    clipped = float(np.count_nonzero(np.abs(samples) >= _CLIP_LEVEL)) / len(samples)
+    rms = _frame_rms(samples, sample_rate)
+    loudest = float(rms.max())
+    if _dbfs(loudest) <= _ACTIVITY_FLOOR_DBFS:
+        return SpeechStats(duration, 0.0, None, _dbfs(peak), clipped, ())
+    threshold = max(loudest * 10 ** (-_ACTIVITY_BELOW_PEAK_DB / 20), 10 ** (_ACTIVITY_FLOOR_DBFS / 20))
+    active = rms > threshold
+    frame_seconds = _FRAME_MS / 1000
+    pauses: list[int] = []
+    indices = np.nonzero(active)[0]
+    first, last = int(indices[0]), int(indices[-1])
+    run = 0
+    for value in active[first:last + 1]:
+        if value:
+            if run * _FRAME_MS >= _MIN_PAUSE_MS:
+                pauses.append(run * _FRAME_MS)
+            run = 0
+        else:
+            run += 1
+    speech_frames = (last - first + 1) - sum(pause // _FRAME_MS for pause in pauses)
+    return SpeechStats(
+        duration_seconds=duration,
+        speech_seconds=speech_frames * frame_seconds,
+        level_dbfs=speech_level_dbfs(samples, sample_rate),
+        peak_dbfs=_dbfs(peak),
+        clipped_fraction=clipped,
+        pauses_ms=tuple(pauses),
+    )
+
+
+def spoken_word_count(text: str) -> int:
+    """Words that should produce sound: tokens with a letter or digit."""
+    return sum(1 for token in text.split() if any(character.isalnum() for character in token))
+
+
+def validate_speech(stats: SpeechStats, spoken_text: str, speed: float = 1.0) -> tuple[AudioIssue, ...]:
+    """Find silent, truncated, clipped or stalled audio for a narration unit.
+
+    Text without letters or digits (a table separator row) is expected to be
+    silent, so it is never reported as missing speech.
+    """
+    issues: list[AudioIssue] = []
+    words = spoken_word_count(spoken_text)
+    if words and stats.speech_seconds < MIN_SPEECH_SECONDS:
+        issues.append(AudioIssue("silent", True, f"no speech for {words} spoken word(s)"))
+    elif words >= MIN_WORDS_FOR_RATE_CHECK and stats.speech_seconds > 0:
+        rate = words / stats.speech_seconds
+        if rate > MAX_WORDS_PER_SPEECH_SECOND * speed:
+            issues.append(AudioIssue(
+                "truncated", True,
+                f"{words} words in {stats.speech_seconds:.2f} s of speech ({rate:.1f} words/s)",
+            ))
+    if stats.longest_pause_ms > MAX_INTERNAL_SILENCE_MS:
+        issues.append(AudioIssue("long_silence", False, f"{stats.longest_pause_ms} ms of silence inside the passage"))
+    if stats.clipped_fraction > MAX_CLIPPED_FRACTION:
+        issues.append(AudioIssue("clipped", False, f"{stats.clipped_fraction:.2%} of samples at full scale"))
+    return tuple(issues)
+
+
+def read_mono_pcm16(path: Path) -> tuple[np.ndarray, int]:
+    """Read a mono 16-bit WAV as float samples and its sample rate."""
+    with wave.open(str(path), "rb") as source:
+        if source.getnchannels() != 1 or source.getsampwidth() != 2:
+            raise ValueError("Audio analysis supports mono 16-bit PCM only.")
+        return pcm16_to_float(source.readframes(source.getnframes())), source.getframerate()
+
+
 def finish_samples(samples: np.ndarray, sample_rate: int, settings: FinishSettings = DEFAULT_FINISH) -> tuple[np.ndarray, float]:
     """Trim, level-match and fade one utterance; returns the samples and gain in dB."""
     trimmed = trim_silence(samples, sample_rate, settings)

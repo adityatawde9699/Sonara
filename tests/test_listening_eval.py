@@ -24,7 +24,7 @@ from tts_engine import AudioFormat, EngineCapabilities
 
 
 class ToneEngine:
-    """Writes a short tone per unit; enough for pack creation without a model."""
+    """Writes a tone per unit; enough for pack creation without a model."""
 
     def __init__(self, sample_rate, amplitude):
         self.format = AudioFormat(sample_rate, 1, 2)
@@ -56,7 +56,9 @@ class ToneEngine:
         self.closed = True
 
     def synthesize_to_wav(self, text, speed, output_path, cancel_event: threading.Event, timeout_seconds):
-        frames = [round(self.amplitude * math.sin(index * 0.05)) for index in range(self.format.sample_rate // 10)]
+        # 0.4 s per word: a plausible speaking rate, so audio validation passes.
+        length = round(self.format.sample_rate * 0.4 * max(1, len(text.split())))
+        frames = [round(self.amplitude * math.sin(index * 0.05)) for index in range(length)]
         with wave.open(str(output_path), "wb") as output:
             output.setnchannels(1)
             output.setsampwidth(2)

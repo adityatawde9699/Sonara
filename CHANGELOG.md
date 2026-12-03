@@ -4,6 +4,12 @@ This file records notable user-facing changes. The `v1.0.0` GitHub release exist
 
 ## Unreleased
 
+### Added
+
+- Every passage is checked after it is spoken. Audio that is silent although the passage has words, or far too short for them, is made again once; if it fails again, the passage shows an error (with Retry and Skip) instead of playing with words missing. Audio that is clipped or has a silence of more than 3 seconds is also made again once, and the better of the two takes is kept.
+- `--sentence-pauses punctuation` (CLI, experimental) gives Piper a longer pause after a question or an exclamation than after a statement inside a passage, instead of the same pause after every sentence. It stays off by default until the blind listening comparison prefers it (`listening_eval.py --corpus narration --pause-arm`).
+- A fixed evaluation corpus (`narration_corpus.py`) with headings, a list, dialogue, hesitation, numbers, names, questions and long narration, and `narration_eval.py`, which measures speaking rate, pauses, level, clipping, retries and take-to-take variation on it. Its baseline for every installed voice is in docs/BENCHMARKS.md.
+
 ### Fixed
 
 - The assistant's embedded model crashed on most computers. The installers compiled llama.cpp for the build server's processor, including AVX-512 instructions that most laptops and many desktops lack, so the assistant stopped with "Sonara's local LLM worker exited without a response" as soon as it loaded a model. It is now built for a fixed baseline (AVX2 on x86_64), and the Linux build fails if AVX-512 code appears again.

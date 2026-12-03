@@ -14,6 +14,7 @@ from word_timing import piper_word_samples
 
 PIPER_SENTENCE_PAUSE_MS = 200
 MAX_SENTENCE_PAUSE_MS = 2000
+_SENTENCE_ENDS = (".", "?", "!")
 
 
 def _load_voice(model_path: Path, config_path: Path | None):
@@ -89,6 +90,7 @@ def main() -> int:
             if not 0.5 <= speed <= 2.0:
                 raise ValueError("speed must be between 0.5 and 2.0")
             sentence_pause_ms = _sentence_pause_ms(request.get("sentence_pause_ms"))
+            sentence_pauses = _sentence_pauses(request.get("sentence_pauses_ms"))
             noise_scale, noise_w_scale = _variation_scales(
                 voice.config,
                 variation,
@@ -105,7 +107,8 @@ def main() -> int:
                 wav_file.setsampwidth(2)
                 wav_file.setnchannels(1)
                 words = _write_sentences_with_pauses(
-                    voice, text, wav_file, config, sentence_pause_ms, alignments=request.get("alignments") is True,
+                    voice, text, wav_file, config, sentence_pauses or sentence_pause_ms,
+                    alignments=request.get("alignments") is True,
                 )
                 if wav_file.tell() == 0:
                     # Text contained only punctuation/symbols with no speakable phonemes (e.g. "...", "---", "•").
@@ -148,6 +151,31 @@ def _sentence_pause_ms(value) -> int:
     return int(round(value))
 
 
+def _sentence_pauses(value) -> dict[str, int] | None:
+    """Validate a pause table keyed by final punctuation ("", ".", "?", "!")."""
+    if value is None:
+        return None
+    if not isinstance(value, dict) or not value or set(value) - set(_SENTENCE_ENDS) - {""}:
+        raise ValueError('sentence_pauses_ms must map "", ".", "?" or "!" to a pause')
+    pauses = {key: _sentence_pause_ms(pause) for key, pause in value.items()}
+    if "" not in pauses:
+        raise ValueError('sentence_pauses_ms needs a "" entry for sentences without a final mark')
+    return pauses
+
+
+def _sentence_end(chunk) -> str:
+    """The final punctuation of a Piper sentence chunk, or "".
+
+    Piper's espeak phonemizer keeps a sentence's final ".", "?" or "!" as its
+    last phoneme (closing quotes are dropped; "?!" becomes "?"), so the
+    worker can tell sentence types apart without splitting the text again.
+    """
+    for phoneme in reversed(getattr(chunk, "phonemes", None) or ()):
+        if phoneme.strip():
+            return phoneme if phoneme in _SENTENCE_ENDS else ""
+    return ""
+
+
 def _trimmed_sentence(audio: bytes, sample_rate: int) -> tuple[bytes, int]:
     """Trim a sentence's built-in edge silence so the planned pause is the real gap.
 
@@ -159,10 +187,13 @@ def _trimmed_sentence(audio: bytes, sample_rate: int) -> tuple[bytes, int]:
 
 
 def _write_sentences_with_pauses(
-    voice, text: str, wav_file: wave.Wave_write, config, pause_ms: int = PIPER_SENTENCE_PAUSE_MS,
+    voice, text: str, wav_file: wave.Wave_write, config, pause_ms: int | dict[str, int] = PIPER_SENTENCE_PAUSE_MS,
     *, alignments: bool = False,
 ) -> list[list[int]] | None:
-    """Write Piper's sentence chunks with a fixed pause, without a trailing gap.
+    """Write Piper's sentence chunks with a pause between them, without a trailing gap.
+
+    ``pause_ms`` is one pause for every sentence, or a table chosen by each
+    sentence's final punctuation (see ``_sentence_end``).
 
     With ``alignments``, returns each word's (start, end) samples in the
     written audio and its sound count, or None if the voice does not
@@ -178,8 +209,6 @@ def _write_sentences_with_pauses(
         return None
 
     sample_rate = voice.config.sample_rate
-    silence_samples = round(sample_rate * pause_ms / 1000)
-    silence = bytes(silence_samples * 2)
     words: list[list[int]] | None = [] if alignments else None
     offset = 0
     while True:
@@ -195,11 +224,13 @@ def _write_sentences_with_pauses(
             words = None
         wav_file.writeframes(audio)
         offset += length
+        pause = pause_ms if isinstance(pause_ms, int) else pause_ms.get(_sentence_end(current), pause_ms[""])
         try:
             current = next(chunks)
         except StopIteration:
             return words or None
-        wav_file.writeframes(silence)
+        silence_samples = round(sample_rate * pause / 1000)
+        wav_file.writeframes(bytes(silence_samples * 2))
         offset += silence_samples
 
 

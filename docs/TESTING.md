@@ -6,8 +6,8 @@ This is the latest verified run. The dated sections below are historical records
 
 | Check | Command | Result |
 |---|---|---|
-| Python unit tests | `python -m unittest discover -s tests` | 209 run, 7 skipped, all pass on Python 3.14 and 3.12 |
-| Python with integrations (Poppler + Piper) | `SONARA_RUN_INTEGRATION=1 .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests` | 209 run, 1 skipped (Tesseract), all pass. At exit Python reports two unclosed `/dev/null` handles that llama-cpp-python opens when it is imported (`llama_cpp/_utils.py`); they are not Sonara's |
+| Python unit tests | `python -m unittest discover -s tests` | 304 run, 7 skipped, all pass on Python 3.14 (2026-12-03) |
+| Python with integrations (Poppler + Piper) | `SONARA_RUN_INTEGRATION=1 .venv/bin/python -W error::ResourceWarning -m unittest discover -s tests` | 304 run, 1 skipped (Tesseract), all pass (2026-12-03). At exit Python reports two unclosed `/dev/null` handles that llama-cpp-python opens when it is imported (`llama_cpp/_utils.py`); they are not Sonara's |
 | Frontend | `cd ui-react && npm test` | 80 pass across 14 files |
 | Frontend types and lint | `npx tsc -b --noEmit`, `npm run lint` | clean |
 | Rust | `cargo test --manifest-path src-tauri/Cargo.toml --locked` | 30 pass, including loopback tests of the real audio server (ranges, a 3 MiB streamed passage, a stalled client, the connection limit), the library file, the worker environment allowlist and the read-along source spans |

@@ -30,7 +30,7 @@ from document import (
     extract_txt_document,
     parse_bbox_layout,
 )
-from narration import NarrationError, build_narration_plan
+from narration import SENTENCE_PAUSE_STYLES, NarrationError, build_narration_plan
 from parent_watch import start_parent_watch
 from tts_engine import KokoroEngine, PiperEngine, SynthesisStream, TtsError, kokoro_language, validate_voice_name
 from resource_policy import get_resource_profile
@@ -313,6 +313,7 @@ def read_document(args: argparse.Namespace) -> Path:
         manifest = _synthesize_plan(
             plan, args.voice, data_dir, speech,
             variation=getattr(args, "variation", "voice_default"),
+            sentence_pauses=getattr(args, "sentence_pauses", "fixed"),
             engine_name="kokoro",
             kokoro_dir=getattr(args, "kokoro_dir", Path("models/kokoro")),
             resource_profile=getattr(args, "resource_profile", "standard"),
@@ -324,6 +325,7 @@ def read_document(args: argparse.Namespace) -> Path:
         manifest = _synthesize_plan(
             plan, args.voice, data_dir, speech,
             variation=getattr(args, "variation", "voice_default"),
+            sentence_pauses=getattr(args, "sentence_pauses", "fixed"),
             resource_profile=getattr(args, "resource_profile", "standard"),
             cache_dir=cache_dir,
             write_combined=write_combined,
@@ -408,6 +410,7 @@ def _synthesize_plan(
     output: Path,
     *,
     variation: str = "voice_default",
+    sentence_pauses: str = "fixed",
     engine_name: str = "piper",
     kokoro_dir: Path = Path("models/kokoro"),
     resource_profile: str = "standard",
@@ -429,7 +432,7 @@ def _synthesize_plan(
         else:
             model_path = data_dir / f"{voice}.onnx"
             config_path = model_path.with_suffix(model_path.suffix + ".json")
-            engine = PiperEngine(model_path, config_path, variation=variation)
+            engine = PiperEngine(model_path, config_path, variation=variation, sentence_pauses=sentence_pauses)
     except (TtsError, ValueError) as exc:
         raise SonaraError(str(exc)) from exc
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -703,6 +706,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("voice_default", "less", "more"),
         default="voice_default",
         help="Piper variation profile; voice_default preserves the model's configured values",
+    )
+    read.add_argument(
+        "--sentence-pauses",
+        choices=SENTENCE_PAUSE_STYLES,
+        default="fixed",
+        help="Piper pause between sentences of a passage: one fixed pause, or longer after questions and exclamations (experimental)",
     )
     read.add_argument("--data-dir", type=Path, required=True, help="directory containing the reviewed Piper voice files")
     read.add_argument("--output-dir", type=Path, default=Path("sonara-reading"))

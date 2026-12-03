@@ -445,3 +445,14 @@ class MultilingualSegmentationTests(unittest.TestCase):
             make_document(("paragraph", "test", text)), language="fr_FR", expand_dates=True, expand_citations=True,
         )
         self.assertEqual(plan.units[0].spoken_text, text)
+
+
+class SentencePauseStyleTests(unittest.TestCase):
+    def test_punctuation_style_scales_the_voice_pause_like_passage_pauses(self):
+        from narration import voice_profile
+
+        self.assertIsNone(voice_profile("en_US-ryan-medium").sentence_pauses("fixed"))
+        self.assertEqual(voice_profile("en_US-ryan-medium").sentence_pauses("punctuation"), {"": 200, ".": 200, "?": 280, "!": 240})
+        self.assertEqual(voice_profile("unknown-voice").sentence_pauses("punctuation")["?"], 280)
+        with self.assertRaises(ValueError):
+            voice_profile("en_US-ryan-medium").sentence_pauses("slow")

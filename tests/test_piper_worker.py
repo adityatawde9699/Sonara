@@ -6,7 +6,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from piper_worker import PIPER_SENTENCE_PAUSE_MS, _sentence_pause_ms, _write_sentences_with_pauses
+from piper_worker import (
+    PIPER_SENTENCE_PAUSE_MS,
+    _sentence_end,
+    _sentence_pause_ms,
+    _sentence_pauses,
+    _write_sentences_with_pauses,
+)
 
 RATE = 22050
 
@@ -145,3 +151,41 @@ class VoiceLoadingTests(unittest.TestCase):
         self.assertEqual(voice.config.sample_rate, 22050)
         audio = b"".join(chunk.audio_int16_bytes for chunk in voice.synthesize("A short test."))
         self.assertGreater(len(audio), 22050 // 2)
+
+
+class PunctuationPauseTests(unittest.TestCase):
+    _render = PiperSentencePauseTests._render
+    _silent_runs_ms = staticmethod(PiperSentencePauseTests._silent_runs_ms)
+
+    def _voice(self, chunks):
+        class FakeVoice:
+            config = SimpleNamespace(sample_rate=RATE)
+
+            def synthesize(self, text, *, syn_config):
+                yield from (SimpleNamespace(audio_int16_bytes=audio, phonemes=list(phonemes)) for audio, phonemes in chunks)
+
+        return FakeVoice()
+
+    def test_each_gap_follows_the_previous_sentence_end(self):
+        table = {"": 150, ".": 200, "?": 600, "!": 400}
+        chunks = [(sentence(300), "wˈaɪ?"), (sentence(300), "jˈɛs!"), (sentence(300), "ɔːl ɹˈaɪt."), (sentence(300), "fˈaɪn")]
+        gaps = [gap for gap in self._silent_runs_ms(self._render(chunks, pause_ms=table)) if gap > 100]
+        # Each gap is its pause plus the trailing and leading pads (about 55 ms).
+        self.assertEqual(len(gaps), 3)
+        for gap, pause in zip(gaps, (600, 400, 200)):
+            self.assertGreaterEqual(gap, pause)
+            self.assertLessEqual(gap, pause + 80)
+
+    def test_sentence_end_reads_the_final_phoneme(self):
+        chunk = lambda phonemes: SimpleNamespace(phonemes=list(phonemes))
+        self.assertEqual(_sentence_end(chunk("wˈaɪ?")), "?")
+        self.assertEqual(_sentence_end(chunk("stˈɑːp! ")), "!")
+        self.assertEqual(_sentence_end(chunk("fˈaɪn")), "")
+        self.assertEqual(_sentence_end(SimpleNamespace()), "")
+
+    def test_pause_table_is_validated(self):
+        self.assertIsNone(_sentence_pauses(None))
+        self.assertEqual(_sentence_pauses({"": 200, "?": 280}), {"": 200, "?": 280})
+        for value in ({}, {"?": 280}, {"": 200, ",": 100}, {"": 5000}, [200], {"": "200"}):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                _sentence_pauses(value)

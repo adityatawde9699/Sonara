@@ -250,7 +250,7 @@ There are no calendar estimates. Follow the dependency order and finish each pha
 
 ### Phase 11 — Narration quality pipeline
 
-**Priority:** after Phase 10's resource baseline; every change is judged with the Phase 8 listening tools. **Objective:** make the existing Piper and Kokoro engines sound better by improving what Sonara gives them and what it does with their audio, without replacing models. **Status: planned. Some foundations exist and are listed under each workstream.**
+**Priority:** after Phase 10's resource baseline; every change is judged with the Phase 8 listening tools. **Objective:** make the existing Piper and Kokoro engines sound better by improving what Sonara gives them and what it does with their audio, without replacing models. **Status: in progress.** Done (2026-12-03): the fixed evaluation corpus and its objective baseline for every installed voice (`narration_corpus.py`, `narration_eval.py`, BENCHMARKS.md section 8); validation with one retry (11.E); pauses chosen by sentence punctuation inside Piper passages, off by default (11.B). Open: listening scores for the baseline and the pause style, and the other workstreams.
 
 **Pipeline.** Each stage feeds the next. Stages marked *exists* are kept as they are; the others are this phase's work.
 
@@ -286,6 +286,7 @@ The first improvement: TTS quality depends heavily on how text is presented to t
 - Derive it from punctuation and sentence structure; use an LLM only where these cannot decide.
 - **Critical limitation:** Piper and the current Kokoro adapter will not honor most of these instructions. For every field, record how each engine can express it: a native control, text segmentation, pause timing, audio processing, or not at all. Apply only what an engine can express; keep the rest as metadata.
 - **Exists:** pause length is already planned from punctuation and content type (`_pause_after`: for example 300 ms after a period, 720 ms after a heading, at least 520 ms at the end of a block). The planner replaces these fixed values with plan-driven ones.
+- **Done, off by default:** inside a passage, Piper's sentences were all separated by one fixed pause (200 ms, 230 ms for the slower voices), whatever their punctuation; `_pause_after` applied only between passages. `VoiceProfile.sentence_pauses("punctuation")` scales that pause by the same ratios as `_pause_after` (× 1.4 after "?", × 1.2 after "!"), and the Piper worker picks the pause from each sentence's final phoneme, which espeak keeps as ".", "?" or "!". Measured: the gap after a question grows by 70 to 110 ms and nothing else changes (BENCHMARKS.md section 8). Enable with `sonara.py read --sentence-pauses punctuation`; compare with `listening_eval.py --corpus narration --pause-arm`; make it the default only if listeners prefer it. Kokoro decides its own pauses inside a passage, so this needs 11.D's sentence-level units there.
 
 #### 11.C — Engine-specific configuration
 
@@ -317,7 +318,7 @@ Where Sonara can gain quality without replacing its models.
 - **Silence and pauses:** measure each clip's natural trailing silence and add a context-sensitive pause from the plan, instead of a fixed gap after every chunk.
 - **Loudness:** normalize perceived loudness across passages without flattening expressive variation; compare K-weighted LUFS with the current RMS measure.
 - **Boundary smoothing:** detect clicks, abrupt cuts and unnatural silence, and apply short fades only where they are needed.
-- **Validation:** detect clipping, excessive silence, unusually low level and failed or truncated synthesis, and retry or report the unit instead of playing it.
+- **Validation:** detect clipping, excessive silence, unusually low level and failed or truncated synthesis, and retry or report the unit instead of playing it. **Done, on by default** (`validate_speech` in `audio_processing.py`, `_synthesize_validated` in `SynthesisStream`): a passage that is silent although it has words, or faster than 9 words per second of speech, is made again once and becomes a passage error if it fails again; clipping and silences over 3 s are retried once and the better take kept. No clip of the baseline corpus is flagged. Validation fixes failures rather than changing how good audio sounds, so it did not wait for the listening study. Unusually low level is not checked: finishing already matches every passage to −18 dBFS.
 
 #### Component changes
 
@@ -441,7 +442,7 @@ Run at least repeated cold and warm trials on the current CPU-only laptop before
 3. Run an extended multi-chunk listening session in the desktop app; record media behavior, interruptions, memory, and progress persistence. (The standalone browser player checklist was retired with the player in 2.0.)
 4. Prove llama.cpp connectivity through the existing custom endpoint using a small, locally installed GGUF model. Keep it bound to loopback; record latency, RAM, and response quality. Retrieval now has a fixed evaluation set (`retrieval_eval.py`); add a real embedding model's numbers to `docs/BENCHMARKS.md` §7.
 5. Prototype Kokoro runtime options and then compare identical matched-level clips with Piper. Do not change the default engine based on model claims or latency alone.
-6. Before any Phase 11 change, build its fixed evaluation corpus (dialogue, hesitation, lists, headings, numbers, names) and record baseline listening scores for the current Piper and Kokoro output. Every Phase 11 acceptance compares against this baseline.
+6. Phase 11: the fixed evaluation corpus and its objective baseline exist (BENCHMARKS.md section 8). Still needed: baseline listening scores for the current Piper and Kokoro output, and the punctuation-pause comparison, from one pack: `listening_eval.py --corpus narration --pause-arm --kokoro-dir models/kokoro` (12 or more listeners). Every Phase 11 acceptance compares against this baseline.
 
 ## Primary technical references
 

@@ -137,7 +137,7 @@ class PiperApiIntegrationTests(unittest.TestCase):
             engine = PiperEngine(model, config)
             self.assertEqual(engine.capabilities.voice, VOICE)
             self.assertEqual(engine.capabilities.language, "en_US")
-            self.assertEqual(engine.capabilities.supported_controls, ("speed", "variation"))
+            self.assertEqual(engine.capabilities.supported_controls, ("speed", "variation", "sentence pauses"))
             self.assertIn("emotion", engine.capabilities.unsupported_controls)
             self.assertTrue(engine.capabilities.supports_inflight_cancellation)
             sample_rate = json.loads(config.read_text(encoding="utf-8"))["audio"]["sample_rate"]

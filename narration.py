@@ -38,6 +38,11 @@ _URL_OR_EMAIL = re.compile(
 )
 
 
+# How sentences inside one passage are separated. "fixed" is the default
+# until a blind listening comparison prefers "punctuation" (ROADMAP Phase 11).
+SENTENCE_PAUSE_STYLES = ("fixed", "punctuation")
+
+
 @dataclass(frozen=True)
 class VoiceProfile:
     """Per-voice narration timing and Piper variation presets.
@@ -68,6 +73,22 @@ class VoiceProfile:
     # the worker's proportional default for voices without measurements.
     less: tuple[float, float] | None = None
     more: tuple[float, float] | None = None
+
+    def sentence_pauses(self, style: str) -> dict[str, int] | None:
+        """Pause after each sentence inside a passage, by its final punctuation.
+
+        ``fixed`` (None) keeps one ``sentence_pause_ms`` after every sentence.
+        ``punctuation`` lengthens it after questions and exclamations in the
+        same proportions ``_pause_after`` uses between passages (300, 420 and
+        360 ms after ".", "?" and "!"). The key "" covers a sentence with no
+        final mark.
+        """
+        if style not in SENTENCE_PAUSE_STYLES:
+            raise ValueError(f"sentence pause style must be one of {', '.join(SENTENCE_PAUSE_STYLES)}")
+        if style == "fixed":
+            return None
+        base = self.sentence_pause_ms
+        return {"": base, ".": base, "?": round(base * 420 / 300), "!": round(base * 360 / 300)}
 
     def noise_scales(self, variation: str) -> tuple[float, float] | None:
         if variation == "less":

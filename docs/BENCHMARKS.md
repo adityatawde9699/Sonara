@@ -293,3 +293,40 @@ The vector and hybrid rows used `llama-server --embedding --pooling mean` with L
 
 BM25 misses two paraphrases in the top 5 ("Were there any injuries at work?" against "no reportable safety incidents"; "Did the organisation make a surplus?" against the income figures). That is the expected weakness of keyword ranking. Ten passages and 24 questions are a regression check, not a benchmark; on a long document recall@k is harder to reach.
 
+
+## 8. Narration quality baseline (2026-12-03)
+
+The objective baseline for ROADMAP Phase 11, on the fixed evaluation corpus `7a0f755da06826de` (`narration_corpus.py`: a heading, a list, dialogue, hesitation, numbers and units, unusual names, questions and exclamations, long narration). These numbers describe the audio; they do not say which version sounds better. Listening scores for the same corpus still need human raters (`listening_eval.py --corpus narration --pause-arm`).
+
+Linux x86_64, Intel Core i7-13620H, Python 3.14 (Piper 1.8) and 3.12 (kokoro-onnx), speed 1.0. Each clip is one passage synthesized through the real pipeline: narration plan, `SynthesisStream` with validation, finishing, and the planned pauses between narration units. Piper: 3 takes per passage; Kokoro: 2.
+
+| Condition | Clips (failed) | Retried units | Words/s of speech, mean (min–max) | Pauses: count, median (p10–p90), longest ms | Level dBFS | Peak dBFS | Take spread s |
+|---|---|---|---|---|---|---|---|
+| Piper bryce, fixed | 24 (0) | 0 | 2.56 (2.07–2.85) | 183, 210 (90–338), 910 | −18.0 | −1.0 | 0.49 |
+| Piper bryce, punctuation | 24 (0) | 0 | 2.56 (2.07–2.89) | 180, 230 (90–424), 910 | −18.0 | −1.3 | 0.30 |
+| Piper john, fixed | 24 (0) | 0 | 3.09 (2.45–3.47) | 147, 310 (90–594), 910 | −18.5 to −18.0 | −1.0 | 0.56 |
+| Piper john, punctuation | 24 (0) | 0 | 3.12 (2.47–3.59) | 146, 320 (95–660), 900 | −18.4 to −18.0 | −1.0 | 1.10 |
+| Piper lessac, fixed | 24 (0) | 0 | 3.55 (2.92–4.06) | 140, 270 (130–480), 780 | −18.0 | −2.3 | 0.55 |
+| Piper lessac, punctuation | 24 (0) | 0 | 3.54 (2.91–4.10) | 136, 300 (145–495), 780 | −18.1 to −17.9 | −2.4 | 0.52 |
+| Piper ryan, fixed | 24 (0) | 0 | 3.59 (2.87–4.23) | 126, 205 (95–435), 740 | −18.0 | −3.4 | 0.40 |
+| Piper ryan, punctuation | 24 (0) | 0 | 3.57 (2.84–4.17) | 123, 210 (110–438), 730 | −18.0 | −3.6 | 0.56 |
+| Kokoro af_heart | 16 (0) | 0 | 3.51 (2.74–4.13) | 96, 360 (130–575), 780 | −18.0 | −1.6 | 0.00 |
+| Kokoro am_michael | 16 (0) | 0 | 3.18 (2.46–3.79) | 103, 350 (100–580), 790 | −19.4 to −18.0 | −1.0 | 0.01 |
+| Kokoro bf_emma | 16 (0) | 0 | 3.69 (3.01–4.16) | 87, 390 (100–650), 790 | −18.0 | −1.9 | 0.11 |
+
+"Pauses" are silences of 80 ms or more inside a clip, both planned (between sentences and narration units) and the engine's own (at commas, dashes). "Take spread" is the largest difference in duration between takes of the same passage.
+
+**Findings.**
+
+- **Validation raises no false alarms.** None of the 240 clips was flagged or retried. Speech ran at 2.1 to 4.2 words per second of speech, against a truncation limit of 9; the longest pause was 0.91 s, against a stall limit of 3 s. These are the margins the thresholds in `audio_processing.py` rely on.
+- **The punctuation style does what it says, and only that.** In the questions passage, the gap after a question grows by 70 to 110 ms (bryce 300 → 400 ms, ryan 210 → 285 ms), and gaps after statements are unchanged. Speaking rate, level and peaks do not move. Whether it sounds better is for the listening study.
+- **Kokoro leaves longer pauses than Piper** (medians 350–390 ms against 205–320 ms) and repeats itself exactly; Piper's takes differ by up to 0.5 s per passage (john up to 1.1 s), from its noise sampling. John's larger spread under the punctuation style is that noise, not the style, which adds a fixed length.
+- **Levels are consistent**: every clip is within 0.5 dB of the −18 dBFS target except one am_michael passage (−19.4 dBFS, limited by its peak ceiling), and nothing clips.
+
+Reproduce (about 3 and 4 minutes on this machine):
+
+```sh
+.venv/bin/python narration_eval.py --sentence-pauses fixed,punctuation --takes 3 --output-dir /tmp/narration-eval
+.cache/kokoro-venv/bin/python narration_eval.py --voices "" --kokoro-dir models/kokoro \
+  --kokoro-voices af_heart,am_michael,bf_emma --takes 2 --output-dir /tmp/narration-eval-kokoro
+```

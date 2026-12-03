@@ -20,7 +20,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from audio_processing import AUDIO_FINISH_VERSION, finish_wav_trimmed
+from audio_processing import (
+    AUDIO_FINISH_VERSION,
+    AudioIssue,
+    analyze_speech,
+    finish_wav_trimmed,
+    read_mono_pcm16,
+    validate_speech,
+)
 from narration import NarrationPlan, NarrationUnit, VoiceProfile, voice_profile
 
 
@@ -126,6 +133,10 @@ class SynthesizedChunk:
     # Word (start, end[, sounds]) from the engine, times in seconds, when
     # it reported them.
     word_times: tuple[tuple[float, ...], ...] | None = None
+    # Validation of freshly synthesized audio: how many takes it took, and
+    # the non-fatal issues of the take kept. Cached chunks report 1 and none.
+    synthesis_attempts: int = 1
+    audio_issues: tuple[str, ...] = ()
 
 
 class SpeechEngine(Protocol):
@@ -169,6 +180,7 @@ class SynthesisStream:
         cache_dir: Path | None = None,
         cache_max_bytes: int = 512 * 1024 * 1024,
         synthesis_timeout_seconds: float = 180.0,
+        validate_audio: bool = True,
     ) -> None:
         if prefetch_chunks < 1:
             raise ValueError("prefetch_chunks must be at least one")
@@ -182,6 +194,7 @@ class SynthesisStream:
         self.cache_dir = cache_dir
         self.cache_max_bytes = cache_max_bytes
         self.synthesis_timeout_seconds = synthesis_timeout_seconds
+        self.validate_audio = validate_audio
         self._queue: queue.Queue[object] = queue.Queue(maxsize=prefetch_chunks)
         self._cancel = threading.Event()
         lease_token = self.engine.begin_stream()
@@ -272,26 +285,10 @@ class SynthesisStream:
                 if self._cancel.is_set():
                     raise SynthesisCancelled("Synthesis was cancelled.")
                 wav_path, cached = self._cache_lookup(unit, sequence)
+                attempts, issues = 1, ()
                 if wav_path is None:
                     wav_path = Path(self._temporary.name) / f"chunk-{sequence:06d}.wav"
-                    started = time.monotonic()
-                    generated_format = self.engine.synthesize_to_wav(
-                        unit.spoken_text,
-                        self.settings.speed,
-                        wav_path,
-                        self._cancel,
-                        self.synthesis_timeout_seconds,
-                    )
-                    if generated_format != self.engine.capabilities.audio_format:
-                        wav_path.unlink(missing_ok=True)
-                        raise TtsError("Speech engine returned an unexpected audio format.")
-                    if self._cancel.is_set():
-                        raise SynthesisCancelled("Synthesis was cancelled.")
-                    if time.monotonic() - started > self.synthesis_timeout_seconds:
-                        raise TtsError(
-                            f"Synthesis of narration unit {unit.id} exceeded "
-                            f"{self.synthesis_timeout_seconds:g} seconds."
-                        )
+                    attempts, issues = self._synthesize_validated(unit, wav_path)
                     # Trim edge silence, match level and fade before caching,
                     # so cached and fresh chunks sound the same.
                     try:
@@ -319,6 +316,8 @@ class SynthesisStream:
                     duration_seconds=duration,
                     cached=cached,
                     word_times=word_times,
+                    synthesis_attempts=attempts,
+                    audio_issues=tuple(issue.code for issue in issues),
                 )
                 if not self._put(chunk):
                     return
@@ -328,6 +327,76 @@ class SynthesisStream:
         except BaseException as exc:
             if not self._cancel.is_set():
                 self._put(exc)
+
+    def _synthesize_once(self, unit: NarrationUnit, wav_path: Path) -> None:
+        started = time.monotonic()
+        generated_format = self.engine.synthesize_to_wav(
+            unit.spoken_text,
+            self.settings.speed,
+            wav_path,
+            self._cancel,
+            self.synthesis_timeout_seconds,
+        )
+        if generated_format != self.engine.capabilities.audio_format:
+            wav_path.unlink(missing_ok=True)
+            raise TtsError("Speech engine returned an unexpected audio format.")
+        if self._cancel.is_set():
+            raise SynthesisCancelled("Synthesis was cancelled.")
+        if time.monotonic() - started > self.synthesis_timeout_seconds:
+            raise TtsError(
+                f"Synthesis of narration unit {unit.id} exceeded "
+                f"{self.synthesis_timeout_seconds:g} seconds."
+            )
+
+    def _issues(self, unit: NarrationUnit, wav_path: Path) -> tuple[AudioIssue, ...]:
+        try:
+            samples, sample_rate = read_mono_pcm16(wav_path)
+        except (OSError, ValueError, EOFError, wave.Error) as exc:
+            raise TtsError(f"Could not read synthesized audio for unit {unit.id}: {exc}") from exc
+        return validate_speech(analyze_speech(samples, sample_rate), unit.spoken_text, self.settings.speed)
+
+    def _synthesize_validated(self, unit: NarrationUnit, wav_path: Path) -> tuple[int, tuple[AudioIssue, ...]]:
+        """Synthesize ``unit`` into ``wav_path``; retry once if the audio fails validation.
+
+        Piper samples new noise on every call, so a second take usually
+        differs; Kokoro is deterministic and repeats its result. The take
+        with fewer fatal, then fewer other, issues is kept. A take that is
+        still silent or truncated is an error: playing it would skip text.
+        """
+        self._synthesize_once(unit, wav_path)
+        if not self.validate_audio:
+            return 1, ()
+        issues = self._issues(unit, wav_path)
+        if not issues:
+            return 1, ()
+        retry_path = wav_path.with_name(f"{wav_path.stem}.retry{wav_path.suffix}")
+        try:
+            self._synthesize_once(unit, retry_path)
+            retry_issues = self._issues(unit, retry_path)
+
+            def rank(found: tuple[AudioIssue, ...]) -> tuple[int, int]:
+                return sum(issue.fatal for issue in found), len(found)
+
+            if rank(retry_issues) < rank(issues):
+                os.replace(retry_path, wav_path)
+                retry_sidecar = word_sidecar(retry_path)
+                if retry_sidecar.is_file():
+                    os.replace(retry_sidecar, word_sidecar(wav_path))
+                else:
+                    word_sidecar(wav_path).unlink(missing_ok=True)
+                issues = retry_issues
+        finally:
+            retry_path.unlink(missing_ok=True)
+            word_sidecar(retry_path).unlink(missing_ok=True)
+        fatal = [issue for issue in issues if issue.fatal]
+        if fatal:
+            wav_path.unlink(missing_ok=True)
+            word_sidecar(wav_path).unlink(missing_ok=True)
+            raise TtsError(
+                f"Synthesis of narration unit {unit.id} produced unusable audio twice "
+                f"({'; '.join(f'{issue.code}: {issue.detail}' for issue in fatal)})."
+            )
+        return 2, tuple(issues)
 
     def _put(self, value: object) -> bool:
         while not self._cancel.is_set():
@@ -521,14 +590,18 @@ class PiperEngine:
         load_timeout_seconds: float = 180.0,
         variation: str = "voice_default",
         profile: VoiceProfile | None = None,
+        sentence_pauses: str = "fixed",
     ) -> None:
         if variation not in {"voice_default", "less", "more"}:
             raise ValueError("variation must be voice_default, less, or more")
         self.variation = variation
+        self.sentence_pauses = sentence_pauses
         self.model_path = model_path.expanduser().resolve()
         # "en_US-ryan-medium.onnx" -> the measured profile for that voice.
         self.profile = profile or voice_profile(self.model_path.name.removesuffix(".onnx"))
         self.noise_scales = self.profile.noise_scales(variation)
+        # Validates the style; None means one fixed pause after every sentence.
+        self.sentence_pause_table = self.profile.sentence_pauses(sentence_pauses)
         self.config_path = (config_path or self.model_path.with_suffix(self.model_path.suffix + ".json")).expanduser().resolve()
         if not self.model_path.is_file() or self.model_path.stat().st_size == 0:
             raise TtsError(f"Piper model is missing or empty: {self.model_path}")
@@ -557,7 +630,7 @@ class PiperEngine:
             audio_format=AudioFormat(sample_rate, 1, 2),
             minimum_speed=0.5,
             maximum_speed=2.0,
-            supported_controls=("speed", "variation"),
+            supported_controls=("speed", "variation", "sentence pauses"),
             unsupported_controls=("emotion", "phrase emphasis", "speaker diarization", "GPU selection"),
             supports_inflight_cancellation=True,
             device="CPU",
@@ -574,6 +647,10 @@ class PiperEngine:
             f"variation={self.variation}",
             f"noise={self.noise_scales}",
             f"sentence_pause_ms={self.profile.sentence_pause_ms}",
+            # Only non-default styles extend the key, so caches made with the
+            # fixed pause stay valid.
+            *((f"sentence_pauses={json.dumps(self.sentence_pause_table, sort_keys=True)}",)
+              if self.sentence_pause_table is not None else ()),
         ))
         self._worker: _PiperWorkerClient | None = None
         self._worker_lock = threading.Lock()
@@ -624,6 +701,7 @@ class PiperEngine:
             cancel_event=cancel_event,
             noise_scales=self.noise_scales,
             sentence_pause_ms=self.profile.sentence_pause_ms,
+            sentence_pauses_ms=self.sentence_pause_table,
         )
         write_word_sidecar(output_path, response.get("word_samples"))
         audio_format = AudioFormat(
@@ -847,6 +925,7 @@ class _PiperWorkerClient:
         cancel_event: threading.Event,
         noise_scales: tuple[float, float] | None = None,
         sentence_pause_ms: int | None = None,
+        sentence_pauses_ms: dict[str, int] | None = None,
     ) -> dict:
         if not self.is_alive or self.process.stdin is None:
             raise TtsError("Piper worker is not running.")
@@ -863,6 +942,8 @@ class _PiperWorkerClient:
             request["noise_scale"], request["noise_w_scale"] = noise_scales
         if sentence_pause_ms is not None:
             request["sentence_pause_ms"] = sentence_pause_ms
+        if sentence_pauses_ms is not None:
+            request["sentence_pauses_ms"] = sentence_pauses_ms
         try:
             self.process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
             self.process.stdin.flush()

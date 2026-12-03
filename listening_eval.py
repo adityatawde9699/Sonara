@@ -31,6 +31,7 @@ from typing import Callable, Iterable, Sequence
 
 from benchmark import BENCHMARK_PASSAGES, make_benchmark_document
 from narration import build_narration_plan
+from narration_corpus import CORPUS_VERSION, NARRATION_CORPUS, corpus_document
 from sonara import _voice_language
 from tts_engine import KokoroEngine, PiperEngine, SpeechEngine, SynthesisStream, kokoro_language, validate_voice_name
 
@@ -68,6 +69,27 @@ def piper_conditions(voice: str, models_dir: Path) -> list[Condition]:
         )
         for variation in VARIATIONS
     ]
+
+
+def punctuation_pause_condition(voice: str, models_dir: Path) -> Condition:
+    """Piper at its voice defaults with pauses chosen by sentence punctuation (Phase 11)."""
+    model_path = models_dir / f"{validate_voice_name(voice)}.onnx"
+    config_path = model_path.with_suffix(model_path.suffix + ".json")
+    if not model_path.is_file() or not config_path.is_file():
+        raise FileNotFoundError(f"Piper model and config must exist for voice {voice!r} in {models_dir}")
+    return Condition(
+        "piper:punctuation_pauses", "piper", voice, "voice_default", _voice_language(voice),
+        lambda: PiperEngine(model_path, config_path, sentence_pauses="punctuation"),
+    )
+
+
+def corpus_passages(corpus: str) -> list[tuple[str, Callable[[], object]]]:
+    """Named document factories for the benchmark sentences or the Phase 11 narration corpus."""
+    if corpus == "benchmark":
+        return [(name, lambda text=text: make_benchmark_document(text)) for name, text in BENCHMARK_PASSAGES]
+    if corpus == "narration":
+        return [(passage.name, lambda passage=passage: corpus_document(passage)) for passage in NARRATION_CORPUS]
+    raise ValueError("corpus must be benchmark or narration")
 
 
 def kokoro_condition(model_dir: Path, voice: str) -> Condition:
@@ -151,6 +173,7 @@ def create_listening_pack(
     expand_dates: bool = True,
     expand_citations: bool = True,
     conditions: Sequence[Condition] | None = None,
+    corpus: str = "benchmark",
 ) -> dict[str, object]:
     if repeats < 1:
         raise ValueError("repeats must be at least one")
@@ -159,6 +182,7 @@ def create_listening_pack(
     if len({condition.name for condition in conditions}) != len(conditions) or len(conditions) < 2:
         raise ValueError("A comparison needs at least two distinct conditions.")
 
+    passages = corpus_passages(corpus)
     rng = random.Random(seed)
     participant_dir = output_dir / "participant-pack"
     facilitator_dir = output_dir / "facilitator-only"
@@ -171,10 +195,10 @@ def create_listening_pack(
     for condition in conditions:
         engine = condition.open()
         try:
-            for group_index, (passage_name, text) in enumerate(BENCHMARK_PASSAGES, start=1):
+            for group_index, (passage_name, document) in enumerate(passages, start=1):
                 for repeat in range(1, repeats + 1):
                     plan = build_narration_plan(
-                        make_benchmark_document(text),
+                        document(),
                         language=condition.language,
                         expand_dates=expand_dates,
                         expand_citations=expand_citations,
@@ -228,7 +252,8 @@ def create_listening_pack(
             for c in conditions
         ],
         "variations": list(VARIATIONS),
-        "passages": [{"name": name, "text": text} for name, text in BENCHMARK_PASSAGES],
+        "corpus": corpus if corpus == "benchmark" else f"narration:{CORPUS_VERSION}",
+        "passages": [name for name, _ in passages],
         "repeats_per_condition": repeats,
         "random_seed": seed,
         "normalization": {"expand_dates": expand_dates, "expand_citations": expand_citations},
@@ -501,10 +526,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-citations-raw", action="store_true", help="Do not expand bracketed numeric citations")
     parser.add_argument("--kokoro-dir", type=Path, help="Add a Kokoro arm using the model files in this directory")
     parser.add_argument("--kokoro-voice", default="af_sarah")
+    parser.add_argument("--corpus", choices=("benchmark", "narration"), default="benchmark",
+                        help="benchmark sentences, or the Phase 11 narration corpus (narration_corpus.py)")
+    parser.add_argument("--pause-arm", action="store_true",
+                        help="add a Piper arm with pauses chosen by sentence punctuation")
     args = parser.parse_args(argv)
     try:
         models_dir = args.models_dir.expanduser().resolve()
         conditions = piper_conditions(args.voice, models_dir)
+        if args.pause_arm:
+            conditions.append(punctuation_pause_condition(args.voice, models_dir))
         if args.kokoro_dir is not None:
             conditions.append(kokoro_condition(args.kokoro_dir.expanduser().resolve(), args.kokoro_voice))
         metadata = create_listening_pack(
@@ -516,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
             expand_dates=not args.keep_dates_raw,
             expand_citations=not args.keep_citations_raw,
             conditions=conditions,
+            corpus=args.corpus,
         )
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"listening_eval: {exc}", file=sys.stderr)
