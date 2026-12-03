@@ -246,12 +246,33 @@ jobs:
       # (PYSEC-2026-2447, unsafe pickle, no fixed release) is never installed;
       # the *-nodeps files are audited the same way. No advisory is ignored.
       - name: Audit Python dependencies
+        # A dropped connection to PyPI is retried; a vulnerability (or any
+        # other failure) fails at once, as before.
         run: |
-          python -m pip_audit -r requirements.txt --progress-spinner off
-          python -m pip_audit -r requirements-llm.txt --progress-spinner off
-          python -m pip_audit -r requirements-llm-nodeps.txt --no-deps --disable-pip --progress-spinner off
-          python -m pip_audit -r packaging/requirements-runtime.txt --progress-spinner off
-          python -m pip_audit -r packaging/requirements-runtime-nodeps.txt --no-deps --disable-pip --progress-spinner off
+          audit() {
+            local err="$RUNNER_TEMP/pip-audit.err"
+            for attempt in 1 2 3; do
+              if python -m pip_audit "$@" --progress-spinner off 2>"$err"; then
+                cat "$err" >&2
+                return 0
+              fi
+              cat "$err" >&2
+              if ! grep -qE 'requests\.exceptions\.(ConnectionError|ReadTimeout|Timeout)|urllib3\.exceptions\.(ProtocolError|ReadTimeoutError)' "$err"; then
+                return 1
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                echo "::warning::pip-audit could not reach PyPI (attempt $attempt of 3); retrying"
+                sleep $((attempt * 20))
+              fi
+            done
+            echo "::error::pip-audit could not reach PyPI after 3 attempts"
+            return 1
+          }
+          audit -r requirements.txt
+          audit -r requirements-llm.txt
+          audit -r requirements-llm-nodeps.txt --no-deps --disable-pip
+          audit -r packaging/requirements-runtime.txt
+          audit -r packaging/requirements-runtime-nodeps.txt --no-deps --disable-pip
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked --version 0.23.0
       - name: Audit Rust dependencies
