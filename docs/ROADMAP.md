@@ -248,6 +248,94 @@ There are no calendar estimates. Follow the dependency order and finish each pha
 - **Add a low-resource path:** provide practical CPU-conscious settings and explain their trade-offs in the UI. Keep model and quality choices explicit; don't switch to lower quality silently.
 - **Acceptance:** establish target-hardware budgets for idle and active RAM/CPU; document p50/p95 cold and warm measurements; demonstrate bounded memory during a long document and embedding job; verify no UI freeze, playback underrun, or leaked worker after cancel/exit; compare output intelligibility before and after tuning. Set numeric budgets only after collecting this baseline.
 
+### Phase 11 — Narration quality pipeline
+
+**Priority:** after Phase 10's resource baseline; every change is judged with the Phase 8 listening tools. **Objective:** make the existing Piper and Kokoro engines sound better by improving what Sonara gives them and what it does with their audio, without replacing models. **Status: planned. Some foundations exist and are listed under each workstream.**
+
+**Pipeline.** Each stage feeds the next. Stages marked *exists* are kept as they are; the others are this phase's work.
+
+| Stage | What it covers | State |
+|---|---|---|
+| Original document text | Immutable source text and character offsets | Exists |
+| Narration intelligence | Sentence boundaries, dialogue, speaker attribution, context | New (11.A, 11.D) |
+| Prosody and text preparation | Pauses, punctuation, emphasis, pronunciation, pacing | Partly exists (11.A, 11.B) |
+| TTS engines | Piper and Kokoro with engine-specific, controlled settings | Engines exist; configuration is new (11.C) |
+| Audio refinement | Breath-aware spacing, loudness, silence, transitions, artifact detection | Partly exists (11.E) |
+| Streaming playback | Cache, progress, seeking, resume | Exists |
+
+**Principles.**
+
+- Do not rewrite literary content. Text changes are minimal, reversible and tracked against source offsets; the existing spoken-text layer (`_apply_spoken_changes` in `narration.py`) is the mechanism, so read-along and the narration preview keep working.
+- Decide from punctuation and sentence structure first. Use an LLM only for ambiguous, context-dependent cases, and treat its output as a validated suggestion that never replaces source text (the rule recorded for narration polish in Phase 9.1).
+- No aggressive denoising, compression, pitch shifting or time stretching by default. They can make clean TTS sound worse.
+
+#### 11.A — Intelligent text preparation
+
+The first improvement: TTS quality depends heavily on how text is presented to the model.
+
+- **Exists:** sentence-aware passages (`_coalesce_passage_spans`) under a word cap (`_word_limit_end`); dialogue-tag detection (`_is_dialogue_attribution`); content types for headings, list items, table rows, footnotes, quotations and dialogue candidates (`_content_type`); offset-preserving expansion of dates, years, numbers, units, currency, times, fractions, Roman numerals, abbreviations and Markdown markup; `PronunciationOverride` and `lexicon.*` rules.
+- **New:**
+  - Treat dialogue, quotations and narration as distinct. Keep hesitation and dialogue structure instead of flattening punctuation: in `"I... I didn't know you were here," she said quietly.` the ellipsis, the quoted speech and the tag stay distinct.
+  - A user pronunciation dictionary for character names and unusual words, scoped by language, editable, and shown in the narration preview.
+  - Better punctuation normalization (quote styles, dashes, ellipses, spacing) that maps back to source offsets.
+  - Detection of parenthetical statements, and of headings and lists that the extractor did not mark.
+
+#### 11.B — Deterministic prosody planner
+
+- Add a prosody plan to each narration unit: sentence type (question, statement, exclamation), pace (slow, normal, fast), pause (short, medium, long), emphasis (important words), dialogue (speaker change), delivery (whisper-like, neutral, energetic) and context (continuation or new scene).
+- Derive it from punctuation and sentence structure; use an LLM only where these cannot decide.
+- **Critical limitation:** Piper and the current Kokoro adapter will not honor most of these instructions. For every field, record how each engine can express it: a native control, text segmentation, pause timing, audio processing, or not at all. Apply only what an engine can express; keep the rest as metadata.
+- **Exists:** pause length is already planned from punctuation and content type (`_pause_after`: for example 300 ms after a period, 720 ms after a heading, at least 520 ms at the end of a block). The planner replaces these fixed values with plan-driven ones.
+
+#### 11.C — Engine-specific configuration
+
+- **Exists:** one speed setting for both engines; Piper's `length_scale` comes from speed, and `noise_scale`/`noise_w` are exposed only as "less" and "more" variation presets (`_variation_scales` in `piper_worker.py`); Kokoro takes a voice and speed (`KokoroEngine` in `tts_engine.py`).
+- **New:** an engine-specific configuration with capability reporting, instead of one speed slider.
+  - **Piper:** `length_scale`, `noise_scale`, `noise_w`, and speaker selection for multi-speaker voices.
+  - **Kokoro:** voice selection, speed, model-specific phoneme and text handling, and chunk-boundary behavior.
+- Their controls mean different things: never apply the same settings to both engines.
+- Benchmark each setting against a fixed test corpus for intelligibility and consistency as well as naturalness. Do not assume more noise sounds more natural; it can make speech less consistent.
+
+#### 11.D — Context-aware synthesis units
+
+Independent passage synthesis can make transitions sound like separate recordings.
+
+1. Split text at sentence and dialogue boundaries.
+2. Group related sentences into coherent synthesis units, with a minimum size as well as the existing maximum, so a sentence does not sound like an independent recording.
+3. Keep speaker and scene context across units.
+4. Generate each unit with one stable configuration.
+5. Keep the mapping from audio to the original text, so read-along and seeking stay exact.
+6. Stream finished units through the existing `SynthesisStream`.
+
+Do not synthesize a chapter as one giant request; it hurts cancellation, retry, caching and responsiveness.
+
+#### 11.E — Audio refinement
+
+Where Sonara can gain quality without replacing its models.
+
+- **Exists** (`audio_processing.py`, `finish-1`): edge silence trimmed to a fixed pad, level matched with a gated RMS (not LUFS), and short fades.
+- **Silence and pauses:** measure each clip's natural trailing silence and add a context-sensitive pause from the plan, instead of a fixed gap after every chunk.
+- **Loudness:** normalize perceived loudness across passages without flattening expressive variation; compare K-weighted LUFS with the current RMS measure.
+- **Boundary smoothing:** detect clicks, abrupt cuts and unnatural silence, and apply short fades only where they are needed.
+- **Validation:** detect clipping, excessive silence, unusually low level and failed or truncated synthesis, and retry or report the unit instead of playing it.
+
+#### Component changes
+
+| Component | Today | Change |
+|---|---|---|
+| `narration.py` | Sentence passages, content types, spoken-text rules, fixed pauses | Prosody plans and richer sentence metadata (speaker, scene, sentence type) |
+| `tts_engine.py` | One speed and variation setting for every engine | Engine-specific synthesis configuration and capability reporting |
+| `piper_worker.py` | Speed and noise presets | Tuned synthesis controls; better worker-level error handling |
+| Kokoro adapter (`KokoroEngine`) | Voice and speed | Better text preparation, voice configuration and chunk behavior |
+| `document.py` | Structural blocks with source offsets | Better structural segmentation (dialogue, parentheticals) and source alignment |
+| `audio_processing.py` | Trim, level match, fades | Adaptive silence, perceived loudness, boundary handling, validation |
+| `SynthesisStream` | Bounded prefetch of independent passages | Context-aware units, retries and continuity |
+| Audio cache (`_compute_cache_path`) | Plan schema, ruleset, finish version, engine, voice, speed, unit text | Every synthesis and post-processing setting, including the prosody plan version and the engine configuration |
+
+- **Order:** (1) 11.A together with a fixed evaluation corpus covering dialogue, hesitation, lists, headings, numbers and names; (2) 11.C benchmarks on that corpus; (3) 11.D; (4) 11.E; (5) 11.B mapping, applied only where an engine can express it; (6) LLM-assisted decisions last.
+- **Acceptance:** a change is on by default only after a blind, level-matched comparison with `listening_eval.py` shows a preference without loss of intelligibility; source offsets, read-along and seeking stay exact; cache keys change whenever produced audio changes; synthesis stays cancellable and resumable, with time to first audio and memory within Phase 10 budgets; validation catches injected silent, truncated and clipped audio.
+- **Risks:** engines ignore most prosody intent, so gains may be small; post-processing can make clean TTS worse; larger units delay first audio and slow cancellation; LLM suggestions can change meaning; pronunciation dictionaries must be scoped per language and per document to avoid surprising substitutions.
+
 ## E. Architecture evolution
 
 ### Keep the current path Python-based initially
@@ -353,6 +441,7 @@ Run at least repeated cold and warm trials on the current CPU-only laptop before
 3. Run an extended multi-chunk listening session in the desktop app; record media behavior, interruptions, memory, and progress persistence. (The standalone browser player checklist was retired with the player in 2.0.)
 4. Prove llama.cpp connectivity through the existing custom endpoint using a small, locally installed GGUF model. Keep it bound to loopback; record latency, RAM, and response quality. Retrieval now has a fixed evaluation set (`retrieval_eval.py`); add a real embedding model's numbers to `docs/BENCHMARKS.md` §7.
 5. Prototype Kokoro runtime options and then compare identical matched-level clips with Piper. Do not change the default engine based on model claims or latency alone.
+6. Before any Phase 11 change, build its fixed evaluation corpus (dialogue, hesitation, lists, headings, numbers, names) and record baseline listening scores for the current Piper and Kokoro output. Every Phase 11 acceptance compares against this baseline.
 
 ## Primary technical references
 
