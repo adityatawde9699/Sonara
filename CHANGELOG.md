@@ -6,6 +6,7 @@ This file records notable user-facing changes. The `v1.0.0` GitHub release exist
 
 ### Fixed
 
+- The assistant's embedded model crashed on most computers. The installers compiled llama.cpp for the build server's processor, including AVX-512 instructions that most laptops and many desktops lack, so the assistant stopped with "Sonara's local LLM worker exited without a response" as soon as it loaded a model. It is now built for a fixed baseline (AVX2 on x86_64), and the Linux build fails if AVX-512 code appears again.
 - Markdown documents are read by their Markdown structure. The reading view showed the markup: `#` before headings, a list whose items had no blank lines between them as one line with its dashes, `**` and link syntax. A title-cased line such as a byline could become a heading. Now each heading, list item, quote and table row is its own passage, headings come only from `#` or underlines, and the text is shown and spoken without markup. Plain text files are unchanged.
 
 ## v2.2.0 - 2026-12-03

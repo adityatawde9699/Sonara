@@ -165,9 +165,27 @@ jobs:
       - name: Install native Python runtime dependencies
         # --no-deps keeps llama-cpp-python's diskcache dependency
         # (PYSEC-2026-2447, no fixed release) out of the build and the bundle.
+        # llama-cpp-python compiles llama.cpp here, and by default for this
+        # runner's CPU: on x86_64 that includes AVX-512, which most laptops
+        # lack, so the assistant died with an illegal instruction. Build for
+        # a fixed baseline instead (x86_64: AVX2, FMA, F16C, BMI2), and skip
+        # pip's cache, which would reuse a wheel built with other flags.
+        shell: bash
+        env:
+          CMAKE_ARGS: ${{ matrix.arch == 'x86_64' && '-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON' || '-DGGML_NATIVE=OFF' }}
         run: |
           python -m pip install -r packaging/requirements-runtime.txt
-          python -m pip install --no-deps -r packaging/requirements-runtime-nodeps.txt
+          python -m pip install --no-deps --no-cache-dir --no-binary llama-cpp-python -r packaging/requirements-runtime-nodeps.txt
+      - name: Check llama.cpp has no AVX-512 code
+        if: runner.os == 'Linux' && matrix.arch == 'x86_64'
+        run: |
+          lib="$(python -c "import importlib.util, pathlib; print(pathlib.Path(importlib.util.find_spec('llama_cpp').origin).parent / 'lib' / 'libggml-cpu.so')")"
+          count="$(objdump -d --no-show-raw-insn "$lib" | grep -c '%zmm' || true)"
+          echo "AVX-512 instructions in $(basename "$lib"): $count"
+          if [ "$count" -ne 0 ]; then
+            echo "::error::llama.cpp was built with AVX-512 and would crash on CPUs without it."
+            exit 1
+          fi
       - name: Build frozen backend runtime
         run: python packaging/build_runtime.py --clean
       - name: Smoke-check the frozen inference runtime
