@@ -33,8 +33,22 @@ foreach ($name in @("pdftotext.exe", "pdftoppm.exe", "tesseract.exe")) {
   Assert-Signed (Join-Path $tools.FullName "bin\$name") "The bundled native tool $name"
 }
 
-$smoke = Start-Process -FilePath $app.FullName -ArgumentList "--sonara-smoke-check" -Wait -PassThru
-if ($smoke.ExitCode -ne 0) { throw "Installed app resource smoke check failed with exit code $($smoke.ExitCode)." }
+# Sonara is a GUI-subsystem app with no console of its own, so a failed
+# check (a setup error or panic message) is only visible if its output is
+# captured here.
+$smokeOut = Join-Path $env:RUNNER_TEMP "sonara-smoke-stdout.txt"
+$smokeErr = Join-Path $env:RUNNER_TEMP "sonara-smoke-stderr.txt"
+$smoke = Start-Process -FilePath $app.FullName -ArgumentList "--sonara-smoke-check" -Wait -PassThru -RedirectStandardOutput $smokeOut -RedirectStandardError $smokeErr
+if ($smoke.ExitCode -ne 0) {
+  foreach ($log in @($smokeOut, $smokeErr)) {
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 0) {
+      Write-Output "--- $(Split-Path $log -Leaf) ---"
+      Get-Content $log | Write-Output
+    }
+  }
+  $code = "0x{0:X8}" -f [BitConverter]::ToUInt32([BitConverter]::GetBytes([int32]$smoke.ExitCode), 0)
+  throw "Installed app resource smoke check failed with exit code $($smoke.ExitCode) ($code)."
+}
 $env:PATH = "$($tools.FullName)\bin;$env:PATH"
 $env:TESSDATA_PREFIX = Join-Path $tools.FullName "tessdata"
 $env:POPPLER_DATADIR = Join-Path $tools.FullName "share\poppler"

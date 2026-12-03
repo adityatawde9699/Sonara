@@ -303,7 +303,8 @@ pub(crate) fn verify_installed_runtime(app: &AppHandle) -> Result<(), String> {
         .map_err(|error| format!("Could not start the bundled inference runtime: {error}"))?;
     if !runtime_output.status.success() {
         return Err(format!(
-            "Bundled inference runtime failed its self-check: {}",
+            "Bundled inference runtime failed its self-check ({}): {}",
+            runtime_output.status,
             String::from_utf8_lossy(&runtime_output.stderr).trim()
         ));
     }
