@@ -43,6 +43,22 @@ describe("NarrationPreviewModal", () => {
     expect(screen.getByText("Showing the first 2 of 5 speech units.")).toBeInTheDocument();
   });
 
+  it("marks words replaced by the user's dictionary", () => {
+    const fromDictionary: NarrationPreview = {
+      ...preview,
+      units: [{
+        order: 0, sourceText: "Siobhan waited—then left.", spokenText: "shiv-AWN waited — then left.",
+        changes: [
+          { ...change("dict:a", "Siobhan", "shiv-AWN", 0), origin: "dictionary" },
+          { ...change("auto:piper:dash", "—", " — ", 14), origin: "automatic" },
+        ],
+      }],
+    };
+    render(<NarrationPreviewModal isOpen onClose={vi.fn()} preview={fromDictionary} loading={false} error="" />);
+    expect(screen.getByText(/Siobhan/, { selector: "li" })).toHaveTextContent("Siobhan → shiv-AWN · your dictionary");
+    expect(screen.getByText(/—/, { selector: "li" })).not.toHaveTextContent("your dictionary");
+  });
+
   it("reports loading and errors accessibly", () => {
     const { rerender } = render(<NarrationPreviewModal isOpen onClose={vi.fn()} preview={null} loading error="" />);
     expect(screen.getByRole("status")).toHaveTextContent("Preparing local preview");

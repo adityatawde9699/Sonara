@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  type EngineSettingValues,
   type PiperVariation,
   type ResourceProfile,
   type SpeechEngine,
@@ -18,7 +19,28 @@ const KEYS = {
   variation: "sonara_piper_variation",
   expandDates: "sonara_expand_dates",
   expandCitations: "sonara_expand_citations",
+  engineSettings: "sonara_engine_settings",
 } as const;
+
+type StoredEngineSettings = Partial<Record<SpeechEngine, EngineSettingValues>>;
+
+function readEngineSettings(): StoredEngineSettings {
+  try {
+    const value = JSON.parse(readSetting(KEYS.engineSettings) ?? "{}");
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const result: StoredEngineSettings = {};
+    for (const engine of ["piper", "kokoro"] as const) {
+      const values = value[engine];
+      if (!values || typeof values !== "object") continue;
+      result[engine] = Object.fromEntries(
+        Object.entries(values).filter(([, item]) => typeof item === "number" || typeof item === "string"),
+      ) as EngineSettingValues;
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
 
 // Storage can be unavailable in restricted WebViews; settings then last only
 // for the session.
@@ -74,6 +96,19 @@ export function useSpeechSettings(tauriAvailable: boolean) {
   const [expandCitations, setExpandCitationsState] = useState(
     () => readSetting(KEYS.expandCitations) === "true",
   );
+  // Each engine keeps its own settings: their controls mean different things.
+  const [storedEngineSettings, setStoredEngineSettings] = useState<StoredEngineSettings>(readEngineSettings);
+
+  const setEngineSetting = useCallback((engine: SpeechEngine, name: string, value: number | string | null) => {
+    setStoredEngineSettings((current) => {
+      const values = { ...(current[engine] ?? {}) };
+      if (value === null) delete values[name];
+      else values[name] = value;
+      const next = { ...current, [engine]: values };
+      writeSetting(KEYS.engineSettings, JSON.stringify(next));
+      return next;
+    });
+  }, []);
 
   const setSelectedVoice = useCallback((voiceId: string) => {
     setSelectedVoiceState(voiceId);
@@ -160,6 +195,8 @@ export function useSpeechSettings(tauriAvailable: boolean) {
     setExpandDates,
     expandCitations,
     setExpandCitations,
+    engineSettings: storedEngineSettings[speechEngine] ?? {},
+    setEngineSetting,
     selectedVoiceName: [...voices, ...kokoroVoices].find((voice) => voice.id === selectedVoice)?.name ?? selectedVoice,
   };
 }

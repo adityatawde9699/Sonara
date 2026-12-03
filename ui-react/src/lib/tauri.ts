@@ -103,6 +103,8 @@ export interface NarrationPreviewChange {
   matchedSourceText: string;
   sourceStart: number;
   sourceEnd: number;
+  /** Where the change comes from: the user's dictionary, a built-in rule, or an override. */
+  origin?: "dictionary" | "automatic" | "override";
 }
 
 export interface NarrationPreviewUnit {
@@ -115,6 +117,7 @@ export interface NarrationPreviewUnit {
 export interface NarrationPreview {
   sourceName: string;
   language: string;
+  engine?: SpeechEngine;
   totalUnits: number;
   units: NarrationPreviewUnit[];
 }
@@ -302,25 +305,83 @@ export async function listVoices(): Promise<VoiceInfo[]> {
   return invoke<VoiceInfo[]>("list_voices");
 }
 
+/** One engine-specific setting, as the engine layer reports it (`sonara.py controls`). */
+export interface EngineControl {
+  name: string;
+  label: string;
+  kind: "number" | "choice";
+  default: number | string | null;
+  minimum: number | null;
+  maximum: number | null;
+  choices: string[];
+  description: string;
+}
+
+export interface EngineControls {
+  engine: SpeechEngine;
+  voice: string;
+  controls: EngineControl[];
+}
+
+/** Values the user changed, by control name; absent means the engine's default. */
+export type EngineSettingValues = Record<string, number | string>;
+
+/** The `start_reading` payload for one engine's changed settings. */
+export function engineSettingsPayload(engine: SpeechEngine, values: EngineSettingValues): Record<string, number | string> {
+  const fields: Record<string, string> = engine === "kokoro"
+    ? { sentence_pause: "kokoroSentencePause", clause_pause: "kokoroClausePause", joins: "kokoroJoins", grouping: "kokoroGrouping", sentence_pauses: "sentencePauses" }
+    : { length_scale: "piperLengthScale", noise_scale: "piperNoiseScale", noise_w: "piperNoiseW", sentence_pauses: "sentencePauses" };
+  const payload: Record<string, number | string> = {};
+  for (const [name, value] of Object.entries(values)) {
+    if (fields[name] !== undefined) payload[fields[name]] = value;
+  }
+  return payload;
+}
+
+export async function engineControls(engine: SpeechEngine, voice: string): Promise<EngineControls> {
+  return invoke<EngineControls>("engine_controls", { engine, voice });
+}
+
+export interface PronunciationEntry {
+  id: string;
+  source: string;
+  spoken: string;
+  /** "" for every language, "en" for every English voice, "en_GB" for one locale. */
+  language: string;
+  case_sensitive: boolean;
+}
+
+export async function getPronunciations(): Promise<PronunciationEntry[]> {
+  return invoke<PronunciationEntry[]>("get_pronunciations");
+}
+
+export async function savePronunciations(entries: PronunciationEntry[]): Promise<PronunciationEntry[]> {
+  return invoke<PronunciationEntry[]>("save_pronunciations", { entries });
+}
+
 export async function startReading(
   voice?: string,
   variation?: PiperVariation,
   expandDates = false,
   expandCitations = false,
   engine: SpeechEngine = "piper",
-  resourceProfile: ResourceProfile = "standard"
+  resourceProfile: ResourceProfile = "standard",
+  engineSettings: EngineSettingValues = {}
 ): Promise<string> {
   const args: Record<string, unknown> = { voice, variation, expandDates, expandCitations, resourceProfile };
   if (engine !== "piper") args.engine = engine;
+  const settings = engineSettingsPayload(engine, engineSettings);
+  if (Object.keys(settings).length > 0) args.engineSettings = settings;
   return invoke<string>("start_reading", args);
 }
 
 export async function previewNarration(
   voice: string,
   expandDates: boolean,
-  expandCitations: boolean
+  expandCitations: boolean,
+  engine: SpeechEngine = "piper"
 ): Promise<NarrationPreview> {
-  return invoke<NarrationPreview>("preview_narration", { voice, expandDates, expandCitations });
+  return invoke<NarrationPreview>("preview_narration", { voice, engine, expandDates, expandCitations });
 }
 
 export async function cancelReading(): Promise<boolean> {

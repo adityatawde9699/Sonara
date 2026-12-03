@@ -4,7 +4,8 @@
 Synthesizes every passage of ``narration_corpus.py`` through the real
 pipeline (narration plan, ``SynthesisStream`` with validation, finishing,
 planned pauses between passages) for each condition, and measures the
-result: speaking rate, pauses, level, clipping, validation retries and, with
+result: speaking rate, pauses, level and BS.1770 loudness, clipping,
+validation retries and, with
 ``--takes``, how much repeated takes of the same text differ.
 
 These numbers describe the audio; they do not say which version sounds
@@ -33,14 +34,16 @@ from typing import Callable, Sequence
 
 import numpy as np
 
-from audio_processing import analyze_speech, pcm16_to_float, spoken_word_count
+from audio_processing import analyze_speech, integrated_loudness_lufs, pcm16_to_float, spoken_word_count
 from narration import SENTENCE_PAUSE_STYLES, build_narration_plan
 from narration_corpus import CORPUS_VERSION, NARRATION_CORPUS, corpus_document
 from sonara import _voice_language
 from tts_engine import (
     PINNED_PIPER_VOICES,
     KokoroEngine,
+    KokoroSettings,
     PiperEngine,
+    PiperSettings,
     SpeechEngine,
     SynthesisStream,
     TtsError,
@@ -56,21 +59,45 @@ class EvalCondition:
     voice: str
     language: str
     open: Callable[[], SpeechEngine]
+    # Which engine's text preparation to plan with. Planning Piper with
+    # "kokoro" text measures Piper without its punctuation respelling.
+    text_engine: str = ""
 
 
-def piper_condition(voice: str, models_dir: Path, sentence_pauses: str) -> EvalCondition:
+def parse_piper_variant(spec: str) -> PiperSettings:
+    """'noise_scale=0.5,noise_w=0.4' -> PiperSettings; '' is the voice's own values."""
+    values: dict[str, float] = {}
+    for item in filter(None, (part.strip() for part in spec.split(","))):
+        key, _, value = item.partition("=")
+        if key not in {"length_scale", "noise_scale", "noise_w"}:
+            raise ValueError(f"unknown Piper setting {key!r} (use length_scale, noise_scale, noise_w)")
+        values[key] = float(value)
+    return PiperSettings(**values)
+
+
+def piper_condition(
+    voice: str, models_dir: Path, sentence_pauses: str, *, variant: str = "", punctuation: bool = True,
+) -> EvalCondition:
     model_path = models_dir / f"{validate_voice_name(voice)}.onnx"
     if not model_path.is_file():
         raise FileNotFoundError(f"Piper voice {voice!r} is not installed in {models_dir}")
+    settings = parse_piper_variant(variant)
+    name = f"piper:{voice}:{sentence_pauses}" + (f":{variant}" if variant else "") + ("" if punctuation else ":no-respelling")
     return EvalCondition(
-        f"piper:{voice}:{sentence_pauses}", "piper", voice, _voice_language(voice),
-        lambda: PiperEngine(model_path, sentence_pauses=sentence_pauses),
+        name, "piper", voice, _voice_language(voice),
+        lambda: PiperEngine(model_path, sentence_pauses=sentence_pauses, settings=settings),
+        text_engine="piper" if punctuation else "kokoro",
     )
 
 
-def kokoro_condition(model_dir: Path, voice: str) -> EvalCondition:
+def kokoro_condition(model_dir: Path, voice: str, *, sentence_pauses: str = "fixed", grouping: bool = False) -> EvalCondition:
     language = kokoro_language(voice)[1]
-    return EvalCondition(f"kokoro:{voice}", "kokoro", voice, language, lambda: KokoroEngine(model_dir, voice))
+
+    def open_engine() -> KokoroEngine:
+        return KokoroEngine(model_dir, voice, KokoroSettings(sentence_pauses=sentence_pauses, grouping=grouping))
+
+    name = f"kokoro:{voice}" + ("" if sentence_pauses == "fixed" else f":{sentence_pauses}") + (":grouped" if grouping else "")
+    return EvalCondition(name, "kokoro", voice, language, open_engine)
 
 
 def _render(engine: SpeechEngine, plan, destination: Path | None) -> tuple[np.ndarray, int, list[dict]]:
@@ -106,7 +133,10 @@ def measure_condition(condition: EvalCondition, *, takes: int = 1, audio_dir: Pa
     passages: list[dict] = []
     try:
         for passage in NARRATION_CORPUS:
-            plan = build_narration_plan(corpus_document(passage), language=condition.language, voice=condition.voice)
+            plan = build_narration_plan(
+                corpus_document(passage), language=condition.language, voice=condition.voice,
+                engine=condition.text_engine or condition.engine,
+            )
             words = sum(spoken_word_count(unit.spoken_text) for unit in plan.units)
             records = []
             for take in range(1, takes + 1):
@@ -120,6 +150,7 @@ def measure_condition(condition: EvalCondition, *, takes: int = 1, audio_dir: Pa
                     records.append({"take": take, "failed": str(exc)})
                     continue
                 stats = analyze_speech(samples, sample_rate)
+                loudness = integrated_loudness_lufs(samples, sample_rate)
                 records.append({
                     "take": take,
                     "duration_seconds": round(stats.duration_seconds, 3),
@@ -127,6 +158,7 @@ def measure_condition(condition: EvalCondition, *, takes: int = 1, audio_dir: Pa
                     "words_per_speech_second": round(words / stats.speech_seconds, 3) if stats.speech_seconds else None,
                     "pauses_ms": list(stats.pauses_ms),
                     "level_dbfs": round(stats.level_dbfs, 2) if stats.level_dbfs is not None else None,
+                    "loudness_lufs": round(loudness, 2) if loudness is not None else None,
                     "peak_dbfs": round(stats.peak_dbfs, 2),
                     "clipped_fraction": stats.clipped_fraction,
                     "retried_units": sum(unit["attempts"] > 1 for unit in units),
@@ -179,6 +211,10 @@ def summarize(passages: Sequence[dict]) -> dict:
             min((take["level_dbfs"] for take in takes if take["level_dbfs"] is not None), default=None),
             max((take["level_dbfs"] for take in takes if take["level_dbfs"] is not None), default=None),
         ],
+        "loudness_lufs_range": [
+            min((take["loudness_lufs"] for take in takes if take.get("loudness_lufs") is not None), default=None),
+            max((take["loudness_lufs"] for take in takes if take.get("loudness_lufs") is not None), default=None),
+        ],
         "max_peak_dbfs": max((take["peak_dbfs"] for take in takes), default=None),
         "max_clipped_fraction": max((take["clipped_fraction"] for take in takes), default=0.0),
         "max_take_duration_spread_seconds": round(max(spreads), 3) if spreads else None,
@@ -189,18 +225,19 @@ def format_summary(results: Sequence[dict]) -> str:
     lines = [
         f"Corpus {CORPUS_VERSION}: {len(NARRATION_CORPUS)} passages.",
         "",
-        "| Condition | Clips (failed) | Retried units | Words/s of speech (min–max) | Pauses: n, median (p10–p90), longest ms | Level dBFS | Peak dBFS | Take spread s |",
-        "|---|---|---|---|---|---|---|---|",
+        "| Condition | Clips (failed) | Retried units | Words/s of speech (min–max) | Pauses: n, median (p10–p90), longest ms | Level dBFS | Loudness LUFS | Peak dBFS | Take spread s |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for result in results:
         s = result["summary"]
         rate, pause = s["words_per_speech_second"], s["pauses_ms"]
         low, high = s["level_dbfs_range"]
+        quiet, loud = s["loudness_lufs_range"]
         lines.append(
             f"| {result['condition']} | {s['clips']} ({s['failed_clips']}) | {s['retried_units']} | "
             f"{rate['mean']} ({rate['min']}–{rate['max']}) | "
             f"{pause['count']}, {pause['median']} ({pause['p10']}–{pause['p90']}), {pause['longest']} | "
-            f"{low} to {high} | {s['max_peak_dbfs']} | {s['max_take_duration_spread_seconds']} |"
+            f"{low} to {high} | {quiet} to {loud} | {s['max_peak_dbfs']} | {s['max_take_duration_spread_seconds']} |"
         )
     return "\n".join(lines)
 
@@ -212,6 +249,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sentence-pauses", default="fixed", help=f"comma-separated styles: {', '.join(SENTENCE_PAUSE_STYLES)}")
     parser.add_argument("--kokoro-dir", type=Path, help="also measure Kokoro, using the model files here")
     parser.add_argument("--kokoro-voices", default="af_heart", help="comma-separated Kokoro voices")
+    parser.add_argument("--piper-variants", default="", help="semicolon-separated Piper settings to compare, e.g. 'noise_w=0.4;noise_scale=0.5,noise_w=0.5'; '' is the voice's own")
+    parser.add_argument("--piper-respelling", default="on", help="comma-separated: on, off (off plans Piper without punctuation respelling)")
+    parser.add_argument("--kokoro-grouping", default="off", help="comma-separated: off, on")
     parser.add_argument("--takes", type=int, default=1, help="repeat each passage to measure take-to-take variation")
     parser.add_argument("--output-dir", type=Path, default=Path("narration-evaluation"))
     parser.add_argument("--keep-audio", action="store_true", help="also write every clip as WAV")
@@ -223,15 +263,25 @@ def main(argv: list[str] | None = None) -> int:
         if not styles or set(styles) - set(SENTENCE_PAUSE_STYLES):
             raise ValueError(f"--sentence-pauses takes {', '.join(SENTENCE_PAUSE_STYLES)}")
         models_dir = args.models_dir.expanduser().resolve()
+        variants = args.piper_variants.split(";") if args.piper_variants else [""]
+        for variant in variants:
+            parse_piper_variant(variant)
+        switches = {"on": True, "off": False}
+        respelling = [switches[value] for value in args.piper_respelling.split(",") if value]
+        grouping = [switches[value] for value in args.kokoro_grouping.split(",") if value]
         conditions = [
-            piper_condition(voice, models_dir, style)
+            piper_condition(voice, models_dir, style, variant=variant, punctuation=punctuation)
             for voice in args.voices.split(",") if voice
             for style in styles
+            for variant in variants
+            for punctuation in respelling
         ]
         if args.kokoro_dir is not None:
             conditions += [
-                kokoro_condition(args.kokoro_dir.expanduser().resolve(), voice)
+                kokoro_condition(args.kokoro_dir.expanduser().resolve(), voice, sentence_pauses=style, grouping=group)
                 for voice in args.kokoro_voices.split(",") if voice
+                for style in styles
+                for group in grouping
             ]
         output = args.output_dir.expanduser().resolve()
         output.mkdir(parents=True, exist_ok=True)
@@ -241,7 +291,7 @@ def main(argv: list[str] | None = None) -> int:
             results.append(measure_condition(
                 condition, takes=args.takes, audio_dir=output / "audio" if args.keep_audio else None,
             ))
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, KeyError) as exc:
         print(f"narration_eval: {exc}", file=sys.stderr)
         return 2
     report = {

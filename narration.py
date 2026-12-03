@@ -5,15 +5,25 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from pathlib import Path
 from datetime import date
 from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 
-from document import MARKDOWN_EXTRACTOR, MARKDOWN_LINK, MARKDOWN_PAIRED, Document, DocumentBlock, ExtractionNote
+from document import (
+    _NUMBERED_HEADING,
+    MARKDOWN_EXTRACTOR,
+    MARKDOWN_LINK,
+    MARKDOWN_PAIRED,
+    Document,
+    DocumentBlock,
+    ExtractionNote,
+    _looks_like_title,
+)
 
 
 NARRATION_SCHEMA_VERSION = 1
-NARRATION_RULESET_VERSION = "rules-7"
+NARRATION_RULESET_VERSION = "rules-8"
 
 # Keep a natural paragraph together for narration, but bound synthesis latency
 # and memory for unusually large blocks (common in PDF extraction).
@@ -150,6 +160,186 @@ class OverrideApplication:
     source_end: int
 
 
+# ── User pronunciation dictionary (ROADMAP 11.A) ──────────────────────
+#
+# A JSON file the user edits (in the desktop app's Settings, or by hand):
+#   {"version": 1, "entries": [{"id": "e1", "source": "Siobhan",
+#     "spoken": "Shivawn", "language": "en", "case_sensitive": false}]}
+# "language" scopes an entry: "" applies to every language, "en" to every
+# English voice, "en_GB" to that locale only. Unlike PronunciationOverride,
+# an entry that does not occur in a document is not an error.
+PRONUNCIATION_DICTIONARY_VERSION = 1
+MAX_DICTIONARY_ENTRIES = 2000
+MAX_DICTIONARY_TEXT = 200
+DICTIONARY_ID_PREFIX = "dict:"
+
+
+@dataclass(frozen=True)
+class PronunciationEntry:
+    """One user dictionary entry: a word or phrase and how to say it."""
+
+    id: str
+    source_text: str
+    spoken_text: str
+    language: str = ""
+    case_sensitive: bool = False
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[\w.-]{1,64}", self.id):
+            raise ValueError("pronunciation entry ids are 1 to 64 letters, digits, '.', '-' or '_'")
+        for label, value in (("word", self.source_text), ("pronunciation", self.spoken_text)):
+            if not _normalize_with_map(value)[0]:
+                raise ValueError(f"pronunciation entry {self.id!r} has an empty {label}")
+            if len(value) > MAX_DICTIONARY_TEXT:
+                raise ValueError(f"pronunciation entry {self.id!r}: {label} is longer than {MAX_DICTIONARY_TEXT} characters")
+        if self.language and not re.fullmatch(r"[a-z]{2,3}(?:_[A-Z]{2})?", self.language):
+            raise ValueError(f"pronunciation entry {self.id!r}: language must look like 'en' or 'en_GB', or be empty")
+
+    def applies_to(self, language: str) -> bool:
+        return _language_scope_rank(self.language, language) is not None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"id": self.id, "source": self.source_text, "spoken": self.spoken_text,
+                "language": self.language, "case_sensitive": self.case_sensitive}
+
+
+def _language_scope_rank(scope: str, language: str) -> int | None:
+    """How specifically ``scope`` covers ``language`` (higher wins), or None."""
+    language = language.replace("-", "_")
+    if not scope:
+        return 0
+    if scope.casefold() == language.casefold():
+        return 2
+    if "_" not in scope and language.split("_", 1)[0].casefold() == scope.casefold():
+        return 1
+    return None
+
+
+def parse_pronunciation_dictionary(data: Any) -> tuple[PronunciationEntry, ...]:
+    """Validate a dictionary document (see the format above)."""
+    if not isinstance(data, dict) or data.get("version") != PRONUNCIATION_DICTIONARY_VERSION:
+        raise NarrationError(f"The pronunciation dictionary must be an object with \"version\": {PRONUNCIATION_DICTIONARY_VERSION}.")
+    raw = data.get("entries", [])
+    if not isinstance(raw, list):
+        raise NarrationError("The pronunciation dictionary's \"entries\" must be a list.")
+    if len(raw) > MAX_DICTIONARY_ENTRIES:
+        raise NarrationError(f"The pronunciation dictionary has more than {MAX_DICTIONARY_ENTRIES} entries.")
+    entries: list[PronunciationEntry] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise NarrationError(f"Pronunciation entry {index + 1} is not an object.")
+        try:
+            entries.append(PronunciationEntry(
+                id=str(item.get("id", "")),
+                source_text=str(item.get("source", "")),
+                spoken_text=str(item.get("spoken", "")),
+                language=str(item.get("language", "") or ""),
+                case_sensitive=item.get("case_sensitive") is True,
+            ))
+        except ValueError as exc:
+            raise NarrationError(f"Pronunciation entry {index + 1}: {exc}") from exc
+    if len({entry.id for entry in entries}) != len(entries):
+        raise NarrationError("Pronunciation entry ids must be unique.")
+    scoped = [(_normalize_with_map(entry.source_text)[0].casefold(), entry.language.casefold()) for entry in entries]
+    if len(set(scoped)) != len(scoped):
+        raise NarrationError("The pronunciation dictionary lists the same word twice for one language.")
+    return tuple(entries)
+
+
+def load_pronunciation_dictionary(path: Path) -> tuple[PronunciationEntry, ...]:
+    """Read a dictionary file; a missing file is an empty dictionary."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ()
+    except OSError as exc:
+        raise NarrationError(f"Could not read the pronunciation dictionary: {exc}") from exc
+    if len(text) > 2 * 1024 * 1024:
+        raise NarrationError("The pronunciation dictionary is larger than 2 MB.")
+    try:
+        return parse_pronunciation_dictionary(json.loads(text))
+    except json.JSONDecodeError as exc:
+        raise NarrationError(f"The pronunciation dictionary is not valid JSON: {exc}") from exc
+
+
+def dictionary_overrides(
+    entries: Iterable[PronunciationEntry], language: str, *, exclude_terms: Iterable[str] = (),
+) -> tuple[PronunciationOverride, ...]:
+    """The entries that apply to ``language``, as overrides; the most specific scope wins per word."""
+    excluded = {_normalize_with_map(term)[0].casefold() for term in exclude_terms}
+    chosen: dict[str, tuple[int, PronunciationEntry]] = {}
+    for entry in entries:
+        rank = _language_scope_rank(entry.language, language)
+        term = _normalize_with_map(entry.source_text)[0].casefold()
+        if rank is None or term in excluded:
+            continue
+        if term not in chosen or rank > chosen[term][0]:
+            chosen[term] = (rank, entry)
+    return tuple(
+        PronunciationOverride(DICTIONARY_ID_PREFIX + entry.id, entry.source_text, entry.spoken_text, entry.case_sensitive)
+        for _, entry in chosen.values()
+    )
+
+
+# ── Prosody plan (ROADMAP 11.B) ───────────────────────────────────────
+#
+# Derived from punctuation and structure only. Most fields cannot be
+# honoured by Piper or Kokoro; PROSODY_EXPRESSION records, for each field and
+# engine, how it reaches the audio. Fields an engine cannot express stay
+# metadata, so a later engine or a listening study can use them.
+SENTENCE_TYPES = ("statement", "question", "exclamation", "fragment")
+SENTENCE_ROLES = ("narration", "dialogue", "quotation", "parenthetical", "heading", "list_item", "table_row", "footnote", "scene_break")
+PACES = ("slow", "normal", "fast")
+DELIVERIES = ("soft", "neutral", "energetic")
+CONTEXTS = ("new_scene", "new_section", "new_paragraph", "continuation")
+
+PROSODY_EXPRESSION: dict[str, dict[str, str]] = {
+    "sentence_type": {
+        "piper": "native: the final punctuation reaches the voice and sets the intonation",
+        "kokoro": "native: the final punctuation reaches the voice and sets the intonation",
+    },
+    "pause": {
+        "piper": "pause timing: after every unit; inside a unit only with --sentence-pauses punctuation",
+        "kokoro": "pause timing: after every unit; inside a unit only with --sentence-pauses punctuation (placed with the model's phoneme timings)",
+    },
+    "pace": {"piper": "not applied (one speed per reading)", "kokoro": "not applied (one speed per reading)"},
+    "emphasis": {"piper": "not expressed (no stress control)", "kokoro": "not expressed (no stress control)"},
+    "dialogue": {
+        "piper": "text preparation only: quotes and attribution stay in the text; one voice reads every speaker",
+        "kokoro": "text preparation only, plus grouping of short dialogue lines (11.D); one voice reads every speaker",
+    },
+    "delivery": {"piper": "not expressed", "kokoro": "not expressed"},
+    "context": {
+        "piper": "pause timing: longer pauses after headings and block ends",
+        "kokoro": "pause timing, and synthesis groups never cross a heading or scene break",
+    },
+}
+
+
+@dataclass(frozen=True)
+class SentenceProsody:
+    """Plan for one sentence of a unit; offsets are in the source block, like the unit's."""
+
+    source_start: int
+    source_end: int
+    sentence_type: str
+    role: str
+    speaker: str | None
+    delivery: str
+    emphasis: tuple[tuple[int, int], ...]
+    pause_after_ms: int
+
+
+@dataclass(frozen=True)
+class UnitProsody:
+    pace: str
+    context: str
+    dialogue: bool
+    speaker: str | None
+    speaker_change: bool
+    sentences: tuple[SentenceProsody, ...]
+
+
 @dataclass(frozen=True)
 class NarrationUnit:
     """One ordered spoken unit mapped to a contiguous source-block character span."""
@@ -165,6 +355,10 @@ class NarrationUnit:
     block_kind_source: str
     pause_after_ms: int
     applied_overrides: tuple[OverrideApplication, ...]
+    prosody: UnitProsody | None = None
+    # Units sharing a group may be synthesized in one request by an engine
+    # that keeps context across sentences (11.D); None means on its own.
+    synthesis_group: int | None = None
 
     def __post_init__(self) -> None:
         if not self.id or not self.source_block_id:
@@ -225,6 +419,8 @@ def build_narration_plan(
     expand_dates: bool = False,
     expand_citations: bool = False,
     voice: str | None = None,
+    engine: str = "piper",
+    pronunciation_dictionary: Iterable[PronunciationEntry] = (),
 ) -> NarrationPlan:
     """Plan speech units with complete source coverage and separate spoken text.
 
@@ -233,10 +429,21 @@ def build_narration_plan(
     blocks are split at sentence or whitespace boundaries. The supported
     abbreviation set is finite; URLs, equations, citations, code, and uncommon
     abbreviations may need review. No model rewrites or drops text.
+
+    ``engine`` selects engine-specific text preparation: Piper's espeak front
+    end drops ellipses, unspaced dashes and parentheses without a pause, so
+    for Piper they are spoken as a spaced dash or commas; Kokoro keeps them.
+    Dictionary entries apply where they occur, after explicit overrides.
     """
+    if engine not in {"piper", "kokoro"}:
+        raise ValueError("engine must be piper or kokoro")
     overrides = tuple(pronunciation_overrides)
     _validate_overrides(overrides)
-    pause_scale = voice_profile(voice).pause_scale
+    dictionary = dictionary_overrides(
+        pronunciation_dictionary, language, exclude_terms=(override.source_text for override in overrides),
+    )
+    profile = voice_profile(voice)
+    pause_scale = profile.pause_scale
     markdown = document.extractor == MARKDOWN_EXTRACTOR
     units: list[NarrationUnit] = []
     notes: list[NarrationNote] = [NarrationNote(
@@ -268,11 +475,13 @@ def build_narration_plan(
                 expand_dates=expand_dates,
                 expand_citations=expand_citations,
                 markdown=markdown,
+                dictionary=dictionary,
+                engine=engine,
             )
             # Piper does not accept SSML prosody. Keep semantic blocks as
             # separate synthesis units and use punctuation plus inter-unit
             # silence to give headings a distinct, complete cadence.
-            content_type = _content_type(block, source_text.strip())
+            content_type = _content_type(block, source_text.strip(), whole_block=len(spans) == 1, markdown=markdown)
             if content_type == "heading" and spoken_text[-1:] not in ".!?…":
                 spoken_text += "."
             elif content_type == "table_row":
@@ -283,6 +492,7 @@ def build_narration_plan(
                 # unit stays aligned with its source.
                 spoken_text = re.sub(r"\s*\|\s*", "; ", spoken_text).strip(" ;") or spoken_text
             matched_overrides.update(application.override_id for application in applications)
+            spoken_text = spoken_text.strip() or spoken_text
             unit_id = _unit_id(block, start, end, source_text)
             units.append(NarrationUnit(
                 id=unit_id,
@@ -310,6 +520,7 @@ def build_narration_plan(
                 block.id,
             ))
 
+    units = _plan_prosody_and_groups(document, units, profile)
     unmatched = [override.id for override in overrides if override.id not in matched_overrides]
     if unmatched:
         raise NarrationError(
@@ -332,9 +543,14 @@ _SENTENCE_ENDS = frozenset(".?!…") | _FULL_WIDTH_ENDS | frozenset("।॥")
 
 
 def _source_spans(block: DocumentBlock) -> list[tuple[int, int]]:
-    text = block.text
     if block.kind == "heading":
-        return [(0, len(text))] if text else []
+        return [(0, len(block.text))] if block.text else []
+    return _coalesce_passage_spans(block.text, _sentence_spans(block))
+
+
+def _sentence_spans(block: DocumentBlock) -> list[tuple[int, int]]:
+    """Sentence-sized spans covering the block, before passages are formed."""
+    text = block.text
 
     list_marker = re.match(r"^\s*(?:\d{1,3}|[A-Za-z])[.)](?=\s)", text)
     protected_url_dots: set[int] = set()
@@ -393,7 +609,7 @@ def _source_spans(block: DocumentBlock) -> list[tuple[int, int]]:
         spans.append((start, len(text)))
     if not spans and text:
         spans.append((0, len(text)))
-    return _coalesce_passage_spans(text, spans)
+    return spans
 
 
 def _coalesce_passage_spans(text: str, sentence_spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -543,6 +759,8 @@ def _apply_spoken_changes(
     expand_dates: bool,
     expand_citations: bool,
     markdown: bool = False,
+    dictionary: tuple[PronunciationOverride, ...] = (),
+    engine: str = "piper",
 ) -> tuple[str, list[OverrideApplication]]:
     explicit: list[tuple[int, int, str, str, str, str]] = []
     for override in overrides:
@@ -562,6 +780,22 @@ def _apply_spoken_changes(
             )
         previous_end = end
 
+    # Dictionary entries rank below explicit overrides and above automatic
+    # rules. Where two entries overlap ("Joaquín" and "Joaquín Okonkwo"),
+    # the longer one is used.
+    found_entries: list[tuple[int, int, str, str, str, str]] = []
+    for entry in dictionary:
+        term = _normalize_with_map(entry.source_text)[0]
+        flags = 0 if entry.case_sensitive else re.IGNORECASE
+        pattern = re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", flags)
+        found_entries.extend((match.start(), match.end(), entry.id, entry.source_text,
+                              _normalize_with_map(entry.spoken_text)[0], match.group())
+                             for match in pattern.finditer(spoken_base))
+    found_entries.sort(key=lambda item: (-(item[1] - item[0]), item[0]))
+    for item in found_entries:
+        if not any(item[0] < end and item[1] > start for start, end, *_ in explicit):
+            explicit.append(item)
+
     explicit_spans = [(start, end) for start, end, *_ in explicit]
     automatic = _automatic_spoken_rules(
         spoken_base,
@@ -570,7 +804,8 @@ def _apply_spoken_changes(
         expand_citations=expand_citations,
     )
     if markdown:
-        automatic = sorted(automatic + _markdown_spoken_rules(spoken_base), key=lambda item: (item[0], -(item[1] - item[0])))
+        automatic = automatic + _markdown_spoken_rules(spoken_base)
+    automatic = sorted(automatic + _punctuation_spoken_rules(spoken_base, engine), key=lambda item: (item[0], -(item[1] - item[0])))
     candidates = explicit + [
         item for item in automatic
         if not any(item[0] < end and item[1] > start for start, end in explicit_spans)
@@ -652,6 +887,60 @@ def _markdown_spoken_rules(text: str) -> list[tuple[int, int, str, str, str, str
         rule = "image" if match.group("bang") else "link"
         add(rule, match.start(), match.end("open"), "")
         add(rule, match.start("close"), match.end("close"), "")
+    return found
+
+
+# Bullet glyphs some extractors leave at the start of a list item: espeak
+# reads "▪" as "black small square" and "‣" as nothing useful.
+_LEADING_BULLET = re.compile(r"^[•●▪◦‣⁃■□➢➤►]\s*")
+_ELLIPSIS = r"(?:\.{3,}|…|\.(?:\s\.){2})"
+# A dash between words: em dash, horizontal bar or a double hyphen, with or
+# without spaces, and a spaced en dash. A dash between digits is a range.
+_WORD_DASH = re.compile(r"(?<=[^\W\d_])[ \t]*(?:—|―|(?<!-)--(?!-))[ \t]*(?=[^\W_])|(?<=[^\W\d_]) – (?=[^\W_])")
+_PARENTHETICAL = re.compile(r"(?P<open>(?<=\S)[ \t]+\(|(?<![\w(])\()(?P<body>[^()\n]{3,}?)(?P<close>\))")
+
+
+def _punctuation_spoken_rules(text: str, engine: str) -> list[tuple[int, int, str, str, str, str]]:
+    """Punctuation the engine's front end would drop, respelled so it still pauses.
+
+    Measured with the bundled Piper voices (docs/BENCHMARKS.md section 8):
+    espeak gives no pause at all for "I... I didn't", "waited—one" or
+    "(as expected)", and runs the words together; a spaced em dash and
+    commas do pause. Kokoro keeps these marks in its phonemes, so only
+    bullets are removed for it. Every change maps to the marks it replaces.
+    """
+    found: list[tuple[int, int, str, str, str, str]] = []
+
+    def add(rule: str, start: int, end: int, value: str) -> None:
+        matched = text[start:end]
+        if value != matched:
+            found.append((start, end, f"auto:{engine}:{rule}", matched, value, matched))
+
+    bullet = _LEADING_BULLET.match(text)
+    if bullet:
+        add("bullet", bullet.start(), bullet.end(), "")
+    if engine != "piper":
+        return found
+    for match in re.finditer(rf"[ \t]*{_ELLIPSIS}[ \t]*", text):
+        before, after = text[:match.start()], text[match.end():]
+        if not after or not after[0].isalnum():
+            continue  # ends the unit or a quotation: the planned pause covers it
+        if not before.strip(" \t\"“‘'("):
+            add("ellipsis", match.start(), match.end(), "")  # "...and then"
+        else:
+            add("ellipsis", match.start(), match.end(), " — ")
+    for match in _WORD_DASH.finditer(text):
+        add("dash", match.start(), match.end(), " — ")
+    for match in _PARENTHETICAL.finditer(text):
+        body = match.group("body")
+        # "(1)", "(a)", "(2019)" and "(see 3)" are labels or citations, not asides.
+        if len(re.findall(r"[^\W\d_]{2,}", body)) < 2:
+            continue
+        opener = match.group("open")
+        add("parenthetical", match.start("open"), match.end("open"), ", " if opener[0] in " \t" else "")
+        following = text[match.end():]
+        add("parenthetical", match.start("close"), match.end("close"),
+            "," if re.match(r"[ \t]+[^\W_]", following) else "")
     return found
 
 
@@ -1243,7 +1532,14 @@ def _speak_numeric_citation(value: str) -> str:
     return "references " + ", ".join(spoken[:-1]) + f" and {spoken[-1]}"
 
 
-def _content_type(block: DocumentBlock, source_text: str) -> str:
+# Extractors that only mark headings and lists from layout or styles; a
+# typed bullet or a short numbered title line in their paragraphs is missed.
+_STRUCTURE_HEURISTIC_SOURCES = frozenset({"poppler_block", "docx_paragraph", "epub_paragraph"})
+_UNMARKED_LIST_ITEM = re.compile(r"^(?:[•●▪◦‣⁃■□➢➤►]|\d{1,3}[.)]|\([a-z0-9]{1,3}\))\s+\S")
+_SCENE_BREAK = re.compile(r"^(?:(?:[*_-][ \t]*){3,}|[#*~•·◆◇]+(?:[ \t]*[#*~•·◆◇]+)*)$")
+
+
+def _content_type(block: DocumentBlock, source_text: str, *, whole_block: bool = True, markdown: bool = False) -> str:
     if block.kind == "heading":
         return "heading"
     if block.kind == "list_item":
@@ -1252,6 +1548,15 @@ def _content_type(block: DocumentBlock, source_text: str) -> str:
         return "footnote"
     if "table_row" in block.kind_source:
         return "table_row"
+    if whole_block and len(source_text) <= 12 and _SCENE_BREAK.match(source_text):
+        return "scene_break"
+    if block.kind == "paragraph" and block.kind_source in _STRUCTURE_HEURISTIC_SOURCES and not markdown:
+        if _UNMARKED_LIST_ITEM.match(source_text):
+            return "list_item"
+        if (whole_block and "\n" not in source_text and len(source_text) <= 80
+                and not source_text.rstrip(_CLOSERS).endswith((".", "!", "?", ",", ";", ":", "…"))
+                and (_NUMBERED_HEADING.match(source_text) or _looks_like_title(source_text))):
+            return "heading"
     if _SPEAKER_LABEL.match(source_text) or _DIALOGUE_ATTRIBUTION.search(source_text):
         return "dialogue_candidate"
     if block.kind == "quote" or (
@@ -1293,6 +1598,183 @@ def _pause_after(source_text: str, content_type: str, block_end: bool) -> int:
     if block_end:
         return max(pause, 520)
     return pause
+
+
+# ── Prosody plan and synthesis groups ────────────────────────────────
+
+_SPEECH_VERBS = (
+    "said|says|asked|asks|replied|replies|answered|continued|added|called|"
+    "whispered|whispers|murmured|muttered|shouted|shouts|yelled|cried|exclaimed"
+)
+_SOFT_WORDS = re.compile(r"\b(?:whispered|whispers|murmured|muttered|quietly|softly|gently|under (?:his|her|their) breath)\b", re.IGNORECASE)
+_LOUD_WORDS = re.compile(r"\b(?:shouted|shouts|yelled|cried|exclaimed|loudly)\b", re.IGNORECASE)
+_PRONOUN = r"(?:he|she|they|I|we|He|She|They|We)"
+_NAME = r"[A-Z][\w'’-]+(?:\s+[A-Z][\w'’-]+)?"
+_SPEAKER_AFTER_VERB = re.compile(rf"\b(?:{_SPEECH_VERBS})\s+(?P<name>{_NAME}|{_PRONOUN})\b")
+_SPEAKER_BEFORE_VERB = re.compile(rf"(?P<name>{_PRONOUN}|{_NAME})\s+(?:{_SPEECH_VERBS})\b")
+_QUOTED = re.compile(r"[\"“](?P<body>[^\"“”]+)[\"”]")
+_MARKDOWN_EMPHASIS = re.compile(r"(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1")
+_SHOUTED_WORD = re.compile(r"\b[A-Z]{3,}\b")
+_HESITATION = re.compile(rf"{_ELLIPSIS}|—|―|--")
+# Grouping for engines that keep context across sentences (Kokoro): a unit
+# shorter than this joins its neighbours, up to the maximum.
+MIN_GROUP_WORDS = 20
+MAX_GROUP_WORDS = 60
+_GROUPABLE = frozenset({"paragraph", "dialogue_candidate", "quotation", "list_item"})
+
+
+def _speaker(text: str) -> str | None:
+    for pattern in (_SPEAKER_AFTER_VERB, _SPEAKER_BEFORE_VERB):
+        match = pattern.search(text)
+        if match:
+            name = match.group("name")
+            return name.lower() if re.fullmatch(_PRONOUN, name) else name
+    return None
+
+
+def _sentence_type(text: str) -> str:
+    ending = text.rstrip().rstrip(_CLOSERS + " ")
+    if "?" in ending[-3:] or ending.endswith(("？",)):
+        return "question"
+    if ending.endswith(("!", "！")):
+        return "exclamation"
+    if ending.endswith((".", "…", "。", "।", "॥")):
+        return "statement"
+    return "fragment"
+
+
+def _sentence_prosody(
+    block: DocumentBlock, start: int, end: int, content_type: str, speaker: str | None, pause_after_ms: int,
+) -> SentenceProsody:
+    text = block.text[start:end]
+    sentence_type = _sentence_type(text)
+    if content_type in {"heading", "list_item", "table_row", "footnote", "scene_break"}:
+        role = content_type
+    elif content_type != "quotation" and any(
+        speaker or len(match.group("body").split()) >= 3 for match in _QUOTED.finditer(text)
+    ):
+        # A quoted clause in running text is speech; a short quoted phrase
+        # (a title, a term) and a block quotation are quotations.
+        role = "dialogue"
+    elif _QUOTED.search(text) or content_type == "quotation":
+        role = "quotation"
+    elif text.strip().startswith("(") and text.strip().rstrip(".!?").endswith(")"):
+        role = "parenthetical"
+    else:
+        role = "narration"
+    if role == "dialogue":
+        # '"Ready?" she asked.' asks a question although it ends with a period.
+        quoted = _QUOTED.search(text)
+        if quoted and quoted.group("body").rstrip(" ,").endswith(("?", "!")):
+            sentence_type = "question" if quoted.group("body").rstrip(" ,").endswith("?") else "exclamation"
+    delivery = "neutral"
+    if role == "dialogue" and _SOFT_WORDS.search(block.text):
+        delivery = "soft"
+    elif sentence_type == "exclamation" or (role == "dialogue" and _LOUD_WORDS.search(block.text)):
+        delivery = "energetic"
+    emphasis = [(start + match.start(2), start + match.end(2)) for match in _MARKDOWN_EMPHASIS.finditer(text)]
+    if re.search(r"[a-z]", text):
+        emphasis += [(start + match.start(), start + match.end()) for match in _SHOUTED_WORD.finditer(text)]
+    return SentenceProsody(
+        source_start=start,
+        source_end=end,
+        sentence_type=sentence_type,
+        role=role,
+        speaker=speaker if role == "dialogue" else None,
+        delivery=delivery,
+        emphasis=tuple(sorted(set(emphasis))),
+        pause_after_ms=pause_after_ms,
+    )
+
+
+_ATTRIBUTION_START = re.compile(rf"(?:{_PRONOUN}|{_NAME})\s+(?:{_SPEECH_VERBS})\b|(?:{_SPEECH_VERBS})\b")
+
+
+def _quote_balanced_spans(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Join sentence spans until their double quotes balance.
+
+    Splitting at "I..." inside a quotation would otherwise leave the opening
+    quote in one sentence and the closing quote and attribution in another.
+    A span that starts with an attribution joins the one before it.
+    """
+    merged: list[tuple[int, int]] = []
+    open_start: int | None = None
+    for start, end in spans:
+        if open_start is None and merged and _ATTRIBUTION_START.match(text, start):
+            open_start = merged.pop()[0]  # '"Ready?" Mara asked.' is one sentence
+        if open_start is None:
+            open_start = start
+        piece = text[open_start:end]
+        if piece.count('"') % 2 == 0 and piece.count("“") <= piece.count("”"):
+            merged.append((open_start, end))
+            open_start = None
+    if open_start is not None:
+        merged.append((open_start, spans[-1][1]))
+    return merged
+
+
+def _plan_prosody_and_groups(
+    document: Document, units: list[NarrationUnit], profile: VoiceProfile,
+) -> list[NarrationUnit]:
+    """Attach a prosody plan to every unit and assign synthesis groups."""
+    blocks = {block.id: block for block in document.blocks}
+    sentence_spans = {
+        block.id: _quote_balanced_spans(block.text, _sentence_spans(block)) if block.kind != "heading" else [(0, len(block.text))]
+        for block in document.blocks
+    }
+    inner_pauses = profile.sentence_pauses("punctuation") or {}
+    planned: list[NarrationUnit] = []
+    previous: NarrationUnit | None = None
+    last_dialogue: tuple[str, str | None] | None = None  # (block id, speaker)
+    group, group_words, group_type_ok = -1, 0, False
+    for unit in units:
+        block = blocks[unit.source_block_id]
+        speaker = _speaker(block.text) if _QUOTED.search(block.text) else None
+        spans = [(max(a, unit.source_start), min(b, unit.source_end)) for a, b in sentence_spans[block.id]
+                 if a < unit.source_end and b > unit.source_start]
+        sentences = []
+        for index, (start, end) in enumerate(spans):
+            last = index == len(spans) - 1
+            mark = _sentence_type(block.text[start:end])
+            inner = inner_pauses.get({"question": "?", "exclamation": "!"}.get(mark, "."), profile.sentence_pause_ms)
+            sentences.append(_sentence_prosody(block, start, end, unit.content_type, speaker,
+                                               unit.pause_after_ms if last else inner))
+        dialogue = any(sentence.role == "dialogue" for sentence in sentences)
+        if previous is None:
+            context = "new_section"
+        elif previous.content_type == "scene_break":
+            context = "new_scene"
+        elif unit.content_type == "heading" or previous.content_type == "heading":
+            context = "new_section"
+        elif previous.source_block_id == unit.source_block_id:
+            context = "continuation"
+        else:
+            context = "new_paragraph"
+        speaker_change = False
+        if dialogue:
+            if last_dialogue is not None and last_dialogue[0] != unit.source_block_id:
+                # A new paragraph of dialogue is, by convention, a new speaker,
+                # unless the attribution names the same one.
+                speaker_change = speaker is None or speaker != last_dialogue[1]
+            last_dialogue = (unit.source_block_id, speaker)
+        pace = "slow" if unit.content_type == "heading" or len(_HESITATION.findall(unit.source_text)) >= 2 else "normal"
+        prosody = UnitProsody(pace, context, dialogue, speaker if dialogue else None, speaker_change, tuple(sentences))
+
+        words = _spoken_word_count(unit.spoken_text)
+        groupable = unit.content_type in _GROUPABLE and context not in {"new_scene", "new_section"}
+        if groupable and group_type_ok and group_words < MIN_GROUP_WORDS and group_words + words <= MAX_GROUP_WORDS:
+            group_words += words
+        else:
+            group, group_words = group + 1, words
+        group_type_ok = unit.content_type in _GROUPABLE
+        planned.append(NarrationUnit(**{**unit.__dict__, "prosody": prosody, "synthesis_group": group}))
+        previous = unit
+    # A group of one is synthesized on its own.
+    sizes: dict[int, int] = {}
+    for unit in planned:
+        sizes[unit.synthesis_group] = sizes.get(unit.synthesis_group, 0) + 1  # type: ignore[index]
+    return [unit if sizes[unit.synthesis_group] > 1 else NarrationUnit(**{**unit.__dict__, "synthesis_group": None})  # type: ignore[index]
+            for unit in planned]
 
 
 def _unit_id(block: DocumentBlock, start: int, end: int, source_text: str) -> str:

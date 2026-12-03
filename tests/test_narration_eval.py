@@ -38,7 +38,7 @@ class CorpusTests(unittest.TestCase):
 
 class MeasurementTests(unittest.TestCase):
     def test_every_passage_is_measured_without_failures(self):
-        condition = EvalCondition("tone", "tone", "tone", "en_US", lambda: ToneEngine(22050, 3000))
+        condition = EvalCondition("tone", "tone", "tone", "en_US", lambda: ToneEngine(22050, 3000), text_engine="piper")
         result = measure_condition(condition, takes=2)
         summary = result["summary"]
         self.assertEqual(summary["clips"], 2 * len(NARRATION_CORPUS))

@@ -1835,6 +1835,22 @@ html[data-theme="light"] .modal-backdrop { background: rgb(31 27 22 / 32%); }
   font-size: 12px;
 }
 .narration-preview-limit { padding-top: 12px; color: var(--text-3); font-size: 12px; }
+.narration-change-origin { color: var(--text-3); }
+
+/* ── Pronunciation dictionary (Settings) ──────────────────────────── */
+
+.pronunciation-table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+.pronunciation-table th {
+  padding: 0 6px 4px 0;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+.pronunciation-table td { padding: 2px 6px 2px 0; vertical-align: middle; }
+.pronunciation-table .llm-input { width: 100%; }
+.pronunciation-table .pronunciation-language { width: 6ch; }
+.pronunciation-actions { display: flex; gap: 8px; margin-top: 8px; }
 
 /* ── Assistant drawer ─────────────────────────────────────────────── */
 

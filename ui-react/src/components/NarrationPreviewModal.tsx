@@ -57,7 +57,8 @@ export const NarrationPreviewModal: FC<Props> = ({ isOpen, onClose, preview, loa
                       <ul className="narration-change-list">
                         {unit.changes.map((change, index) => (
                           <li key={`${change.overrideId}-${index}`}>
-                            {change.matchedSourceText} <span aria-hidden="true">→</span> {change.replacement || "omitted"}
+                            {change.matchedSourceText} <span aria-hidden="true">→</span> {change.replacement.trim() || "omitted"}
+                            {change.origin === "dictionary" && <span className="narration-change-origin"> · your dictionary</span>}
                           </li>
                         ))}
                       </ul>

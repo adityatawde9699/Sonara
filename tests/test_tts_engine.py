@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 from unittest.mock import patch
 
-from audio_processing import speech_level_dbfs, spoken_word_count
+from audio_processing import speech_loudness_lufs, spoken_word_count
 from document import Document, DocumentBlock, SourceBox
 from narration import build_narration_plan
 import tts_engine
@@ -302,7 +302,7 @@ class AudioFinishingTests(unittest.TestCase):
         chunks = read_all(SynthesisStream(engine, make_plan("Only sentence."), cache_dir=cache_dir))
         with wave.open(str(chunks[0].wav_path), "rb") as source:
             samples = np.frombuffer(source.readframes(source.getnframes()), dtype="<i2").astype(np.float32) / 32768
-        return chunks[0], speech_level_dbfs(samples, FORMAT.sample_rate)
+        return chunks[0], speech_loudness_lufs(samples, FORMAT.sample_rate)
 
     def test_chunks_are_trimmed_and_level_matched_across_voices(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -345,11 +345,11 @@ class PiperProfileTests(unittest.TestCase):
                 default = self._engine(root, "en_US-ryan-medium", "voice_default")
             engine._get_worker = lambda cancel_event: FakeClient()
             engine.synthesize_to_wav("Hello.", 1.0, root / "out.wav", threading.Event(), 5)
-            self.assertEqual(sent["noise_scales"], (0.75, 0.85))
+            self.assertEqual((sent["noise_scale"], sent["noise_w"]), (0.75, 0.85))
             self.assertEqual(sent["sentence_pause_ms"], 230)
             # Changing a profile value must not reuse audio made with the old one.
             self.assertIn("noise=(0.75, 0.85)", engine.cache_identity)
-            self.assertIsNone(default.noise_scales)
+            self.assertEqual((default.noise_scale, default.noise_w), (None, None))
             self.assertIn("sentence_pause_ms=200", default.cache_identity)
 
 
@@ -495,3 +495,178 @@ class KokoroLanguageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GroupingEngine(FakeEngine):
+    """Synthesizes a group as one request, like Kokoro with timings."""
+
+    supports_grouped_synthesis = True
+
+    def __init__(self, *, unavailable=False, silent_member=None):
+        super().__init__()
+        self.groups = []
+        self.unavailable = unavailable
+        self.silent_member = silent_member
+
+    def synthesize_group_to_wavs(self, texts, speed, output_paths, cancel_event, timeout_seconds):
+        self.groups.append(list(texts))
+        if self.unavailable:
+            raise tts_engine.GroupSynthesisUnavailable("no timings")
+        for text, path in zip(texts, output_paths):
+            with wave.open(str(path), "wb") as output:
+                output.setnchannels(1)
+                output.setsampwidth(2)
+                output.setframerate(FORMAT.sample_rate)
+                output.writeframes(bytes(2000) if text == self.silent_member else fake_speech(text))
+        return FORMAT
+
+
+DIALOGUE = '"Ready?" Mara asked.\n\n"Nearly," said Theo.\n\n"Then go."'
+
+
+class GroupedSynthesisTests(unittest.TestCase):
+    def test_a_group_is_one_request_and_yields_one_chunk_per_unit(self):
+        plan = make_plan(DIALOGUE, separate_paragraphs=True)
+        self.assertEqual(len({unit.synthesis_group for unit in plan.units}), 1)
+        engine = GroupingEngine()
+        chunks = read_all(SynthesisStream(engine, plan))
+        self.assertEqual(engine.groups, [[unit.spoken_text for unit in plan.units]])
+        self.assertEqual(engine.calls, [])
+        self.assertEqual([chunk.unit_id for chunk in chunks], [unit.id for unit in plan.units])
+
+    def test_engines_without_grouping_and_unavailable_groups_go_unit_by_unit(self):
+        plan = make_plan(DIALOGUE, separate_paragraphs=True)
+        plain = FakeEngine()
+        read_all(SynthesisStream(plain, plan))
+        self.assertEqual(len(plain.calls), 3)
+        fallback = GroupingEngine(unavailable=True)
+        chunks = read_all(SynthesisStream(fallback, plan))
+        self.assertEqual((len(fallback.groups), len(fallback.calls), len(chunks)), (1, 3, 3))
+
+    def test_a_member_that_fails_validation_is_made_again_on_its_own(self):
+        plan = make_plan(DIALOGUE, separate_paragraphs=True)
+        engine = GroupingEngine(silent_member=plan.units[1].spoken_text)
+        chunks = read_all(SynthesisStream(engine, plan))
+        self.assertEqual([text for text, _ in engine.calls], [plan.units[1].spoken_text])
+        self.assertEqual([chunk.synthesis_attempts for chunk in chunks], [1, 2, 1])
+
+    def test_grouped_audio_is_cached_under_its_group(self):
+        plan = make_plan(DIALOGUE, separate_paragraphs=True)
+        with tempfile.TemporaryDirectory() as temp:
+            read_all(SynthesisStream(GroupingEngine(), plan, cache_dir=Path(temp)))
+            again = GroupingEngine()
+            chunks = read_all(SynthesisStream(again, plan, cache_dir=Path(temp)))
+            self.assertTrue(all(chunk.cached for chunk in chunks))
+            self.assertEqual(again.groups, [])
+            # The same text synthesized alone is not the grouped audio.
+            alone = read_all(SynthesisStream(FakeEngine(), plan, cache_dir=Path(temp)))
+            self.assertFalse(any(chunk.cached for chunk in alone))
+
+
+class TimingTests(unittest.TestCase):
+    Timing = __import__("collections").namedtuple("Timing", "phoneme start end")
+
+    def setUp(self):
+        from dataclasses import dataclass
+
+        @dataclass(frozen=True)
+        class Timing:
+            phoneme: str
+            start: float
+            end: float
+
+        self.Timing = Timing
+
+    def tone(self, seconds):
+        return (0.3 * np.sin(2 * np.pi * 200 * np.arange(round(24000 * seconds)) / 24000)).astype(np.float32)
+
+    def test_pauses_after_marks_are_topped_up_to_their_own_length(self):
+        rate = 24000
+        audio = np.concatenate([self.tone(0.5), np.zeros(rate // 10, np.float32), self.tone(0.5),
+                                np.zeros(rate // 10, np.float32), self.tone(0.5)])
+        T = self.Timing
+        timings = [T("a", 0.0, 0.5), T("?", 0.5, 0.55), T("b", 0.6, 1.1), T(".", 1.1, 1.15), T("c", 1.2, 1.7)]
+        out, moved = tts_engine.top_up_mark_pauses(audio, timings, rate, {"?": 0.35, ".": 0.25})
+        from audio_processing import analyze_speech
+
+        pauses = analyze_speech(out, rate).pauses_ms
+        self.assertEqual(len(pauses), 2)
+        self.assertAlmostEqual(pauses[0], 350, delta=20)
+        self.assertAlmostEqual(pauses[1], 250, delta=20)
+        # Later timings move with the inserted silence.
+        self.assertAlmostEqual(moved[2].start - timings[2].start, 0.25, delta=0.02)
+        self.assertAlmostEqual(moved[4].start - timings[4].start, 0.40, delta=0.03)
+        # A pause already long enough is left alone.
+        same, unmoved = tts_engine.top_up_mark_pauses(audio, timings, rate, {"?": 0.05})
+        self.assertEqual(len(same), len(audio))
+
+    def test_group_cuts_fall_in_the_silence_between_units(self):
+        T = self.Timing
+        rate = 24000
+        # Speech 0-0.4 s, silence 0.4-0.8 s, speech 0.8-1.2 s; the timings put
+        # the second unit's onset 60 ms late, as the real model does.
+        audio = np.concatenate([self.tone(0.4), np.zeros(round(rate * 0.4), np.float32), self.tone(0.4)])
+        timings = [T("h", 0.0, 0.2), T("i", 0.2, 0.35), T(".", 0.35, 0.5), T(" ", 0.5, 0.7), T("j", 0.86, 1.0), T(".", 1.0, 1.2)]
+        cuts = tts_engine._group_cut_samples(timings, [3, 2], audio, rate)
+        self.assertEqual(len(cuts), 1)
+        self.assertAlmostEqual(cuts[0] / rate, 0.6, delta=0.03)
+        # Timings that do not match the units, or no silence: no cut.
+        self.assertIsNone(tts_engine._group_cut_samples(timings, [3, 3], audio, rate))
+        self.assertIsNone(tts_engine._group_cut_samples(timings, [3, 2], self.tone(1.2), rate))
+
+
+class EngineSettingsTests(unittest.TestCase):
+    def test_settings_are_validated_per_engine(self):
+        tts_engine.PiperSettings(length_scale=1.2, noise_scale=0.3, noise_w=0.5)
+        for kwargs in ({"length_scale": 3}, {"noise_scale": -0.1}, {"noise_w": 1.5}):
+            with self.assertRaises(ValueError):
+                tts_engine.PiperSettings(**kwargs)
+        for kwargs in ({"sentence_pause_s": 2}, {"clause_pause_s": -1}, {"sentence_pauses": "slow"}, {"joins": "stream"}, {"grouping": "on"}):
+            with self.assertRaises(ValueError):
+                tts_engine.KokoroSettings(**kwargs)
+        table = tts_engine.KokoroSettings(sentence_pauses="punctuation").sentence_pause_table()
+        self.assertAlmostEqual(table["?"], 0.35)
+        self.assertAlmostEqual(table["!"], 0.30)
+
+    def test_piper_controls_come_from_the_voice_config(self):
+        controls = {c.name: c for c in tts_engine.piper_controls({"inference": {"length_scale": 1.1, "noise_scale": 0.5, "noise_w": 0.6}})}
+        self.assertEqual(set(controls), {"length_scale", "noise_scale", "noise_w", "sentence_pauses"})
+        self.assertEqual(controls["length_scale"].default, 1.1)
+        multi = {"num_speakers": 3, "speaker_id_map": {"alice": 0, "bob": 2}}
+        self.assertEqual(tts_engine.piper_controls(multi)[-1].choices, ("alice", "bob"))
+        self.assertEqual(tts_engine.resolve_piper_speaker(multi, "bob"), 2)
+        self.assertEqual(tts_engine.resolve_piper_speaker(multi, "1"), 1)
+        self.assertIsNone(tts_engine.resolve_piper_speaker({}, None))
+        for config, speaker in (({}, "0"), (multi, "carol"), (multi, "3")):
+            with self.assertRaises(TtsError):
+                tts_engine.resolve_piper_speaker(config, speaker)
+
+    def test_piper_settings_reach_the_worker_and_the_cache_key(self):
+        sent = {}
+
+        class FakeClient:
+            def synthesize(self, request_id, text, speed, variation, output_path, **kwargs):
+                sent.update(kwargs)
+                with wave.open(str(output_path), "wb") as output:
+                    output.setnchannels(1)
+                    output.setsampwidth(2)
+                    output.setframerate(22050)
+                    output.writeframes(b"\1\0" * 100)
+                return {"sample_rate": 22050, "channels": 1, "sample_width_bytes": 2}
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            model = root / "en_US-john-medium.onnx"
+            model.write_bytes(b"model")
+            (root / "en_US-john-medium.onnx.json").write_text(json.dumps({"audio": {"sample_rate": 22050}}), encoding="utf-8")
+            with patch.dict(tts_engine.PINNED_PIPER_VOICES, clear=True):
+                default = PiperEngine(model, variation="more")
+                tuned = PiperEngine(model, variation="more", settings=tts_engine.PiperSettings(length_scale=1.1, noise_w=0.3))
+                with self.assertRaises(TtsError):
+                    PiperEngine(model, settings=tts_engine.PiperSettings(speaker="1"))
+            tuned._get_worker = lambda cancel_event: FakeClient()
+            tuned.synthesize_to_wav("Hello.", 1.0, root / "out.wav", threading.Event(), 5)
+        # The explicit noise_w replaces the preset's; noise_scale keeps it.
+        self.assertEqual((sent["noise_scale"], sent["noise_w"], sent["length_scale"]), (0.75, 0.3, 1.1))
+        self.assertNotEqual(default.cache_identity, tuned.cache_identity)
+        self.assertEqual({c.name for c in tuned.capabilities.controls}, {"length_scale", "noise_scale", "noise_w", "sentence_pauses"})

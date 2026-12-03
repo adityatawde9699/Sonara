@@ -98,6 +98,103 @@ class EngineCapabilities:
     unsupported_controls: tuple[str, ...]
     supports_inflight_cancellation: bool
     device: str
+    # Engine-specific settings this voice accepts (11.C); see EngineControl.
+    controls: tuple["EngineControl", ...] = ()
+
+
+@dataclass(frozen=True)
+class EngineControl:
+    """One engine-specific synthesis setting, as reported to the CLI and the app.
+
+    Controls mean different things per engine, so they are never shared:
+    Piper's ``noise_w`` has no Kokoro counterpart, and Kokoro's pauses are
+    placed by its own model timings.
+    """
+
+    name: str
+    label: str
+    kind: str  # "number" or "choice"
+    default: float | str | None
+    minimum: float | None = None
+    maximum: float | None = None
+    choices: tuple[str, ...] = ()
+    description: str = ""
+
+    def to_dict(self) -> dict:
+        return {key: (list(value) if isinstance(value, tuple) else value) for key, value in self.__dict__.items()}
+
+
+def _check_range(name: str, value: float | None, low: float, high: float) -> None:
+    if value is not None and not (isinstance(value, (int, float)) and low <= float(value) <= high):
+        raise ValueError(f"{name} must be between {low:g} and {high:g}")
+
+
+@dataclass(frozen=True)
+class PiperSettings:
+    """Piper's own synthesis controls; None keeps the voice's configured value.
+
+    ``length_scale`` is the voice's tempo before the reading speed is applied
+    (Piper divides by speed); ``noise_scale`` and ``noise_w`` replace the
+    less/more variation presets when given. ``speaker`` selects a speaker of
+    a multi-speaker voice, by number or by name.
+    """
+
+    length_scale: float | None = None
+    noise_scale: float | None = None
+    noise_w: float | None = None
+    speaker: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_range("Piper length_scale", self.length_scale, 0.5, 2.0)
+        _check_range("Piper noise_scale", self.noise_scale, 0.0, 1.0)
+        _check_range("Piper noise_w", self.noise_w, 0.0, 1.0)
+
+
+KOKORO_JOINS = ("batch", "continuous")
+
+
+@dataclass(frozen=True)
+class KokoroSettings:
+    """Kokoro's own controls (kokoro-onnx with a timing-capable model).
+
+    ``sentence_pause_s``/``clause_pause_s`` are the silences kokoro-onnx tops
+    up after sentence and clause marks, placed with the model's phoneme
+    timings. ``sentence_pauses="punctuation"`` lengthens the pause after "?"
+    and "!" in the same ratios as Piper's punctuation style. ``joins`` is how
+    text over 510 phonemes is split: ``batch`` synthesizes the pieces
+    separately; ``continuous`` uses overlapping windows so intonation carries
+    across the join, at about 1.4 times the work. ``grouping`` synthesizes
+    short neighbouring narration units of one synthesis group as one request
+    and cuts the audio apart at the silences between them (Phase 11.D), so a
+    short sentence is not spoken like a separate recording; it is off until a
+    listening comparison prefers it.
+    """
+
+    sentence_pause_s: float = 0.25
+    clause_pause_s: float = 0.1
+    sentence_pauses: str = "fixed"
+    joins: str = "batch"
+    grouping: bool = False
+
+    def __post_init__(self) -> None:
+        _check_range("Kokoro sentence pause", self.sentence_pause_s, 0.0, 1.5)
+        _check_range("Kokoro clause pause", self.clause_pause_s, 0.0, 1.0)
+        if self.sentence_pauses not in ("fixed", "punctuation"):
+            raise ValueError("Kokoro sentence pauses must be fixed or punctuation")
+        if self.joins not in KOKORO_JOINS:
+            raise ValueError("Kokoro joins must be batch or continuous")
+        if not isinstance(self.grouping, bool):
+            raise ValueError("Kokoro grouping must be true or false")
+
+    def sentence_pause_table(self) -> dict[str, float]:
+        base = self.sentence_pause_s
+        if self.sentence_pauses == "fixed":
+            return {".": base, "?": base, "!": base, "…": base}
+        return {".": base, "?": base * 420 / 300, "!": base * 360 / 300, "…": base}
+
+
+class GroupSynthesisUnavailable(Exception):
+    """A group could not be synthesized as one request; synthesize its units one by one."""
 
 
 @dataclass(frozen=True)
@@ -211,6 +308,7 @@ class SynthesisStream:
         # every tenth of the budget (at least 8 MiB) of new audio, and at the end.
         self._prune_every_bytes = max(8 * 1024 * 1024, cache_max_bytes // 10)
         self._stored_since_prune = 0
+        self._failed_groups: set[int] = set()
         try:
             if self.cache_dir is not None:
                 self._cache_paths = {unit.id: self._compute_cache_path(unit) for unit in self.plan.units}
@@ -279,16 +377,79 @@ class SynthesisStream:
     def __exit__(self, exc_type, exc, traceback) -> None:
         self.close(cancel=not self._finished)
 
+    def _group_texts(self) -> dict[int, list[str]]:
+        texts = getattr(self, "_group_text_index", None)
+        if texts is None:
+            texts = {}
+            for member in self.plan.units:
+                if member.synthesis_group is not None:
+                    texts.setdefault(member.synthesis_group, []).append(member.spoken_text)
+            self._group_text_index = texts
+        return texts
+
+    def _groups_enabled(self) -> bool:
+        return bool(getattr(self.engine, "supports_grouped_synthesis", False))
+
+    def _group_members(self, sequence: int) -> list[int]:
+        """Units from ``sequence`` on that share its synthesis group and are not cached."""
+        group = self.plan.units[sequence].synthesis_group
+        if group is None or not self._groups_enabled() or group in self._failed_groups:
+            return [sequence]
+        members = []
+        for index in range(sequence, len(self.plan.units)):
+            unit = self.plan.units[index]
+            if unit.synthesis_group != group or (self.cache_dir is not None and self._cache_path(unit).is_file()):
+                break
+            members.append(index)
+        return members or [sequence]
+
+    def _synthesize_group(self, members: list[int]) -> dict[int, tuple[Path, int, tuple[AudioIssue, ...]]]:
+        """Synthesize a group in one request; units that fail validation are made again alone."""
+        units = [self.plan.units[index] for index in members]
+        paths = [Path(self._temporary.name) / f"chunk-{index:06d}.wav" for index in members]
+        started = time.monotonic()
+        try:
+            audio_format = self.engine.synthesize_group_to_wavs(  # type: ignore[attr-defined]
+                [unit.spoken_text for unit in units], self.settings.speed, paths, self._cancel,
+                self.synthesis_timeout_seconds * len(units),
+            )
+        except GroupSynthesisUnavailable:
+            for path in paths:
+                path.unlink(missing_ok=True)
+            self._failed_groups.add(units[0].synthesis_group)  # type: ignore[arg-type]
+            return {}
+        if audio_format != self.engine.capabilities.audio_format:
+            raise TtsError("Speech engine returned an unexpected audio format.")
+        if time.monotonic() - started > self.synthesis_timeout_seconds * len(units):
+            raise TtsError(f"Synthesis of a group of {len(units)} narration units timed out.")
+        results: dict[int, tuple[Path, int, tuple[AudioIssue, ...]]] = {}
+        for index, unit, path in zip(members, units, paths):
+            issues = self._issues(unit, path) if self.validate_audio else ()
+            if any(issue.fatal for issue in issues):
+                attempts, issues = self._synthesize_validated(unit, path)
+                results[index] = (path, attempts + 1, issues)
+            else:
+                results[index] = (path, 1, issues)
+        return results
+
     def _produce(self) -> None:
         try:
+            grouped: dict[int, tuple[Path, int, tuple[AudioIssue, ...]]] = {}
             for sequence, unit in enumerate(self.plan.units):
                 if self._cancel.is_set():
                     raise SynthesisCancelled("Synthesis was cancelled.")
                 wav_path, cached = self._cache_lookup(unit, sequence)
                 attempts, issues = 1, ()
-                if wav_path is None:
+                if wav_path is None and sequence not in grouped:
+                    members = self._group_members(sequence)
+                    if len(members) > 1:
+                        grouped.update(self._synthesize_group(members))
+                if wav_path is None and sequence in grouped:
+                    wav_path, attempts, issues = grouped.pop(sequence)
+                elif wav_path is None:
                     wav_path = Path(self._temporary.name) / f"chunk-{sequence:06d}.wav"
                     attempts, issues = self._synthesize_validated(unit, wav_path)
+                if not cached:
                     # Trim edge silence, match level and fade before caching,
                     # so cached and fresh chunks sound the same.
                     try:
@@ -429,6 +590,9 @@ class SynthesisStream:
             "source_text": unit.source_text,
             "spoken_text": unit.spoken_text,
         }
+        if unit.synthesis_group is not None and self._groups_enabled():
+            # Grouped audio depends on the neighbouring units' text too.
+            cache_key_data["group"] = self._group_texts()[unit.synthesis_group]
         digest = hashlib.sha256(
             json.dumps(cache_key_data, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
@@ -591,15 +755,20 @@ class PiperEngine:
         variation: str = "voice_default",
         profile: VoiceProfile | None = None,
         sentence_pauses: str = "fixed",
+        settings: PiperSettings | None = None,
     ) -> None:
         if variation not in {"voice_default", "less", "more"}:
             raise ValueError("variation must be voice_default, less, or more")
         self.variation = variation
+        self.settings = settings or PiperSettings()
         self.sentence_pauses = sentence_pauses
         self.model_path = model_path.expanduser().resolve()
         # "en_US-ryan-medium.onnx" -> the measured profile for that voice.
         self.profile = profile or voice_profile(self.model_path.name.removesuffix(".onnx"))
-        self.noise_scales = self.profile.noise_scales(variation)
+        preset = self.profile.noise_scales(variation)
+        # Explicit settings replace the preset value by value.
+        self.noise_scale = self.settings.noise_scale if self.settings.noise_scale is not None else (preset[0] if preset else None)
+        self.noise_w = self.settings.noise_w if self.settings.noise_w is not None else (preset[1] if preset else None)
         # Validates the style; None means one fixed pause after every sentence.
         self.sentence_pause_table = self.profile.sentence_pauses(sentence_pauses)
         self.config_path = (config_path or self.model_path.with_suffix(self.model_path.suffix + ".json")).expanduser().resolve()
@@ -613,6 +782,7 @@ class PiperEngine:
             self._model_metadata = json.loads(self.config_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             raise TtsError(f"Could not read Piper model configuration: {exc}") from exc
+        self.speaker_id = resolve_piper_speaker(self._model_metadata, self.settings.speaker)
         sample_rate = self._model_metadata.get("audio", {}).get("sample_rate")
         if not isinstance(sample_rate, int) or sample_rate <= 0:
             raise TtsError("Piper configuration has no valid audio.sample_rate")
@@ -630,10 +800,11 @@ class PiperEngine:
             audio_format=AudioFormat(sample_rate, 1, 2),
             minimum_speed=0.5,
             maximum_speed=2.0,
-            supported_controls=("speed", "variation", "sentence pauses"),
+            supported_controls=("speed", "variation", "sentence pauses", "length scale", "noise scale", "noise width", "speaker"),
             unsupported_controls=("emotion", "phrase emphasis", "speaker diarization", "GPU selection"),
             supports_inflight_cancellation=True,
             device="CPU",
+            controls=piper_controls(self._model_metadata),
         )
         self.load_timeout_seconds = load_timeout_seconds
         model_sha256 = _sha256_file(self.model_path)
@@ -645,8 +816,10 @@ class PiperEngine:
             model_sha256,
             config_sha256,
             f"variation={self.variation}",
-            f"noise={self.noise_scales}",
+            f"noise={(self.noise_scale, self.noise_w) if (self.noise_scale, self.noise_w) != (None, None) else None}",
             f"sentence_pause_ms={self.profile.sentence_pause_ms}",
+            *((f"length_scale={self.settings.length_scale}",) if self.settings.length_scale is not None else ()),
+            *((f"speaker={self.speaker_id}",) if self.speaker_id is not None else ()),
             # Only non-default styles extend the key, so caches made with the
             # fixed pause stay valid.
             *((f"sentence_pauses={json.dumps(self.sentence_pause_table, sort_keys=True)}",)
@@ -699,9 +872,12 @@ class PiperEngine:
             output_path,
             timeout=timeout_seconds,
             cancel_event=cancel_event,
-            noise_scales=self.noise_scales,
+            noise_scale=self.noise_scale,
+            noise_w=self.noise_w,
             sentence_pause_ms=self.profile.sentence_pause_ms,
             sentence_pauses_ms=self.sentence_pause_table,
+            length_scale=self.settings.length_scale,
+            speaker_id=self.speaker_id,
         )
         write_word_sidecar(output_path, response.get("word_samples"))
         audio_format = AudioFormat(
@@ -786,7 +962,8 @@ def kokoro_language(voice: str) -> tuple[str, str]:
 class KokoroEngine:
     """Optional local Kokoro ONNX adapter. Requires kokoro-onnx and local model files."""
 
-    def __init__(self, model_dir: Path, voice: str = "af_sarah") -> None:
+    def __init__(self, model_dir: Path, voice: str = "af_sarah", settings: KokoroSettings | None = None) -> None:
+        self.settings = settings or KokoroSettings()
         self.lang, self.narration_language = kokoro_language(voice)
         self.model_dir = model_dir.expanduser().resolve()
         self.model_path = self.model_dir / "kokoro-v1.0.onnx"
@@ -807,15 +984,27 @@ class KokoroEngine:
                 f"Details: {exc}"
             ) from exc
         self.voice = voice
+        # kokoro-onnx reports phoneme timings only for models that export
+        # durations; the v1.0 model does. Without them, pauses fall back to
+        # batch joins and groups are synthesized unit by unit.
+        self.has_timings = bool(getattr(self._kokoro, "has_timings", False))
+        if self.settings.joins == "continuous" and not self.has_timings:
+            raise TtsError("Kokoro continuous joins need a model that reports phoneme timings.")
+        self.supports_grouped_synthesis = self.has_timings and self.settings.grouping
         self.capabilities = EngineCapabilities(
             engine="Kokoro", engine_version=self._runtime_version, voice=voice,
             language=self.lang, model_available=True, audio_format=AudioFormat(24000, 1, 2),
             minimum_speed=0.5, maximum_speed=2.0,
-            supported_controls=("speed", "voice"),
+            supported_controls=("speed", "voice", "sentence pause", "clause pause", "sentence pauses", "joins", "grouping"),
             unsupported_controls=("Piper variation", "speaker diarization", "GPU selection"),
             supports_inflight_cancellation=False, device="CPU",
+            controls=kokoro_controls(),
         )
-        self.cache_identity = ":".join(("kokoro", self._runtime_version, _sha256_file(self.model_path), _sha256_file(self.voices_path), voice))
+        self.cache_identity = ":".join((
+            "kokoro", self._runtime_version, _sha256_file(self.model_path), _sha256_file(self.voices_path), voice,
+            # Only non-default settings extend the key, so existing caches stay valid.
+            *((f"settings={json.dumps(self.settings.__dict__, sort_keys=True)}",) if self.settings != KokoroSettings() else ()),
+        ))
         self._active = threading.Event()
         self._stream_lock = threading.Lock()
 
@@ -842,17 +1031,8 @@ class KokoroEngine:
             raise TtsError("Kokoro speed must be between 0.5 and 2.0.")
         try:
             import numpy as np
-            samples, sample_rate = self._kokoro.create(text, voice=self.voice, speed=speed, lang=self.lang)
-            audio = np.asarray(samples, dtype=np.float32)
-            if audio.ndim > 1:
-                audio = audio.reshape(-1)
-            pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-            with wave.open(str(output_path), "wb") as wav:
-                wav.setnchannels(1)
-                wav.setsampwidth(2)
-                wav.setframerate(int(sample_rate))
-                wav.writeframes(pcm)
+            audio, sample_rate, _ = self._create(text, speed)
+            self._write(output_path, audio, sample_rate)
             actual = AudioFormat(int(sample_rate), 1, 2)
             if actual != self.capabilities.audio_format:
                 self.capabilities = EngineCapabilities(**{**self.capabilities.__dict__, "audio_format": actual})
@@ -877,6 +1057,250 @@ class KokoroEngine:
                 return audio_format
             output_path.unlink(missing_ok=True)
             raise TtsError(f"Kokoro synthesis failed: {exc}") from exc
+
+    def _create(self, text: str, speed: float, *, is_phonemes: bool = False):
+        """Synthesize with the configured pauses; returns float samples, rate and timings."""
+        import numpy as np
+
+        if not self.has_timings:
+            samples, sample_rate = self._kokoro.create(
+                text, voice=self.voice, speed=speed, lang=self.lang, is_phonemes=is_phonemes,
+                sentence_pause=self.settings.sentence_pause_s, clause_pause=self.settings.clause_pause_s,
+            )
+            return np.asarray(samples, dtype=np.float32).reshape(-1), int(sample_rate), []
+        punctuation = self.settings.sentence_pauses == "punctuation"
+        samples, sample_rate, timings = self._kokoro.create_timed(
+            text, voice=self.voice, speed=speed, lang=self.lang, is_phonemes=is_phonemes,
+            # With the punctuation style the sentence pauses are placed below.
+            sentence_pause=0.0 if punctuation else self.settings.sentence_pause_s,
+            clause_pause=self.settings.clause_pause_s,
+            continuous=self.settings.joins == "continuous",
+        )
+        audio = np.asarray(samples, dtype=np.float32).reshape(-1)
+        timings = list(timings)
+        if punctuation:
+            audio, timings = top_up_mark_pauses(audio, timings, int(sample_rate), self.settings.sentence_pause_table())
+        return audio, int(sample_rate), timings
+
+    @staticmethod
+    def _write(output_path: Path, audio, sample_rate: int) -> None:
+        import numpy as np
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(output_path), "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(int(sample_rate))
+            wav.writeframes((np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes())
+
+    def synthesize_group_to_wavs(
+        self,
+        texts: list[str],
+        speed: float,
+        output_paths: list[Path],
+        cancel_event: threading.Event,
+        timeout_seconds: float,
+    ) -> AudioFormat:
+        """Synthesize related units in one request and cut the audio back into units (11.D).
+
+        Kokoro sees the whole group, so short dialogue lines and list items
+        are spoken as one stretch of text rather than as separate recordings;
+        the voice style it picks also depends on the length of the input.
+        Each unit is phonemized on its own and the phonemes are joined, so
+        the model's phoneme timings show where each unit ends; the cut is
+        made in the silence between units (``_group_cut_samples``). Raises
+        GroupSynthesisUnavailable when that cannot be done.
+        """
+        if not self.supports_grouped_synthesis or len(texts) != len(output_paths) or len(texts) < 2:
+            raise GroupSynthesisUnavailable("Kokoro grouped synthesis needs phoneme timings and at least two units.")
+        if cancel_event.is_set():
+            raise SynthesisCancelled("Synthesis was cancelled before the next narration unit.")
+        tokenizer = self._kokoro.tokenizer
+        phonemes = [" ".join(tokenizer.phonemize(text, self.lang).split()) for text in texts]
+        counts = [sum(1 for character in tokenizer.known(item) if not character.isspace()) for item in phonemes]
+        if not all(counts):
+            raise GroupSynthesisUnavailable("A unit of the group has no phonemes.")
+        try:
+            audio, sample_rate, timings = self._create(" ".join(phonemes), speed, is_phonemes=True)
+        except Exception as exc:
+            raise GroupSynthesisUnavailable(f"Kokoro could not synthesize the group: {exc}") from exc
+        if cancel_event.is_set():
+            raise SynthesisCancelled("Synthesis was cancelled.")
+        cuts = _group_cut_samples(timings, counts, audio, sample_rate)
+        if cuts is None:
+            raise GroupSynthesisUnavailable("Kokoro's timings did not line up with the group's units.")
+        bounds = [0, *cuts, len(audio)]
+        for index, path in enumerate(output_paths):
+            self._write(path, audio[bounds[index]:bounds[index + 1]], sample_rate)
+        return AudioFormat(int(sample_rate), 1, 2)
+
+
+_MARK_PAUSE_QUIET_DB = -40.0
+_MARK_PAUSE_FRAME_S = 0.01
+_MARK_PAUSE_REACH_S = 0.15
+
+
+def top_up_mark_pauses(audio, timings: list, sample_rate: int, wanted: dict[str, float]):
+    """Lengthen the silence after each sentence mark to ``wanted[mark]`` seconds.
+
+    ``timings`` are kokoro-onnx phoneme timings (phoneme, start, end in
+    seconds). The silence a mark causes lies around the end of its timing;
+    the quiet run (frames 40 dB below the loudest) touching that point is
+    measured and padded in its middle, where the signal is already silent,
+    and later timings move along. Returns the new audio and timings.
+    """
+    import numpy as np
+    from dataclasses import replace
+
+    frame = max(1, round(sample_rate * _MARK_PAUSE_FRAME_S))
+    usable = len(audio) // frame * frame
+    if usable == 0 or not timings:
+        return audio, timings
+    loudness = np.sqrt((audio[:usable].reshape(-1, frame).astype(np.float64) ** 2).mean(axis=1))
+    quiet = loudness <= float(loudness.max()) * 10 ** (_MARK_PAUSE_QUIET_DB / 20)
+    reach = round(_MARK_PAUSE_REACH_S / _MARK_PAUSE_FRAME_S)
+    insertions: list[tuple[int, int]] = []  # (sample, length), in original samples
+    for timing in timings:
+        if timing.phoneme not in wanted:
+            continue
+        at = min(len(quiet) - 1, int(timing.end * sample_rate) // frame)
+        inside = next((i for i in sorted(range(at - reach, at + reach + 1), key=lambda i: abs(i - at))
+                       if 0 <= i < len(quiet) and quiet[i]), None)
+        if inside is None:
+            start = length = 0
+            middle = int(timing.end * sample_rate)
+        else:
+            start = end = inside
+            while start > 0 and quiet[start - 1]:
+                start -= 1
+            while end + 1 < len(quiet) and quiet[end + 1]:
+                end += 1
+            length = end - start + 1
+            middle = (start + length // 2) * frame
+        missing = round(wanted[timing.phoneme] * sample_rate) - length * frame
+        if missing > 0 and not any(abs(middle - sample) < frame for sample, _ in insertions):
+            insertions.append((middle, missing))
+    if not insertions:
+        return audio, timings
+    insertions.sort()
+    pieces, cursor = [], 0
+    for sample, length in insertions:
+        pieces += [audio[cursor:sample], np.zeros(length, dtype=audio.dtype)]
+        cursor = sample
+    pieces.append(audio[cursor:])
+
+    def shifted(seconds: float) -> float:
+        sample = seconds * sample_rate
+        return seconds + sum(length for at, length in insertions if at <= sample) / sample_rate
+
+    moved = [replace(timing, start=shifted(timing.start), end=shifted(timing.end)) for timing in timings]
+    return np.concatenate(pieces), moved
+
+
+_GROUP_CUT_QUIET_DB = -40.0
+_GROUP_CUT_MIN_GAP_S = 0.03
+_GROUP_CUT_PUNCTUATION = frozenset(".,;:!?…—\"“”'()")
+
+
+def _group_cut_samples(timings: list, counts: list[int], audio, sample_rate: int) -> list[int] | None:
+    """Sample offsets between grouped units: the middle of the silence between them.
+
+    ``counts`` is how many non-space phonemes each unit has; spaces are
+    skipped because kokoro-onnx may drop one where it splits long input.
+    The timings only locate the boundary: measured on the v1.0 model, the
+    audio runs up to about 70 ms ahead of them, so the cut is placed in the
+    longest quiet run (40 dB under the loudest frame) between the last
+    sounded phoneme of one unit and the first phoneme of the next. Returns
+    None if the timings do not match the units or there is no such silence.
+    """
+    import numpy as np
+
+    spoken = [timing for timing in timings if not timing.phoneme.isspace()]
+    if len(spoken) != sum(counts):
+        return None
+    frame = max(1, sample_rate // 100)
+    usable = len(audio) // frame * frame
+    if usable == 0:
+        return None
+    loudness = np.sqrt((np.asarray(audio[:usable], dtype=np.float64).reshape(-1, frame) ** 2).mean(axis=1))
+    quiet = loudness <= float(loudness.max()) * 10 ** (_GROUP_CUT_QUIET_DB / 20)
+    cuts: list[int] = []
+    index = 0
+    for count in counts[:-1]:
+        index += count
+        last = index - 1
+        while last > index - count and spoken[last].phoneme in _GROUP_CUT_PUNCTUATION:
+            last -= 1
+        window_start = int(spoken[last].start * sample_rate) // frame
+        window_end = min(len(quiet), int(spoken[index].start * sample_rate) // frame + 3)
+        best: tuple[int, int] | None = None  # (length, start frame)
+        run_start = None
+        for position in range(window_start, window_end + 1):
+            if position < window_end and quiet[position]:
+                run_start = position if run_start is None else run_start
+            elif run_start is not None:
+                if best is None or position - run_start > best[0]:
+                    best = (position - run_start, run_start)
+                run_start = None
+        if best is None or best[0] * frame < _GROUP_CUT_MIN_GAP_S * sample_rate:
+            return None
+        cut = (best[1] + best[0] // 2) * frame
+        if cuts and cut <= cuts[-1]:
+            return None
+        cuts.append(cut)
+    return cuts
+
+
+def kokoro_controls() -> tuple[EngineControl, ...]:
+    defaults = KokoroSettings()
+    return (
+        EngineControl("sentence_pause", "Pause after a sentence", "number", defaults.sentence_pause_s, 0.0, 1.5,
+                      description="Seconds of silence after a sentence inside a passage, placed with Kokoro's timings."),
+        EngineControl("clause_pause", "Pause after a comma", "number", defaults.clause_pause_s, 0.0, 1.0,
+                      description="Seconds of silence after a comma, semicolon or colon."),
+        EngineControl("sentence_pauses", "Sentence pause style", "choice", defaults.sentence_pauses, choices=("fixed", "punctuation"),
+                      description="punctuation: longer after a question or an exclamation (experimental)."),
+        EngineControl("joins", "Long passages", "choice", defaults.joins, choices=KOKORO_JOINS,
+                      description="continuous carries intonation across Kokoro's 510-phoneme pieces, at about 1.4x the work."),
+        EngineControl("grouping", "Short passages", "choice", "off", choices=("off", "on"),
+                      description="on: speak short neighbouring passages in one request, so they sound connected (experimental)."),
+    )
+
+
+def piper_controls(voice_config: dict) -> tuple[EngineControl, ...]:
+    """Piper controls for one voice; defaults come from its configuration."""
+    inference = voice_config.get("inference", {}) if isinstance(voice_config, dict) else {}
+    controls = [
+        EngineControl("length_scale", "Tempo (length scale)", "number", inference.get("length_scale", 1.0), 0.5, 2.0,
+                      description="Phoneme length before the reading speed is applied; higher is slower."),
+        EngineControl("noise_scale", "Voice variation (noise scale)", "number", inference.get("noise_scale", 0.667), 0.0, 1.0,
+                      description="How much the waveform varies. More is not more natural: it can sound less consistent."),
+        EngineControl("noise_w", "Rhythm variation (noise width)", "number", inference.get("noise_w", 0.8), 0.0, 1.0,
+                      description="How much phoneme timing varies from take to take."),
+        EngineControl("sentence_pauses", "Sentence pause style", "choice", "fixed", choices=("fixed", "punctuation"),
+                      description="punctuation: longer after a question or an exclamation (experimental)."),
+    ]
+    speakers = voice_config.get("speaker_id_map") or {}
+    if int(voice_config.get("num_speakers", 1) or 1) > 1:
+        controls.append(EngineControl("speaker", "Speaker", "choice", next(iter(speakers), "0"),
+                                      choices=tuple(speakers) or tuple(str(i) for i in range(int(voice_config["num_speakers"]))),
+                                      description="This voice was trained on several speakers."))
+    return tuple(controls)
+
+
+def resolve_piper_speaker(voice_config: dict, speaker: str | None) -> int | None:
+    """The speaker id for a speaker name or number, or None for a single-speaker voice."""
+    if speaker is None or speaker == "":
+        return None
+    count = int(voice_config.get("num_speakers", 1) or 1)
+    if count <= 1:
+        raise TtsError("This Piper voice has a single speaker; remove the speaker setting.")
+    speakers = voice_config.get("speaker_id_map") or {}
+    if speaker in speakers:
+        return int(speakers[speaker])
+    if speaker.isdigit() and int(speaker) < count:
+        return int(speaker)
+    raise TtsError(f"Piper speaker {speaker!r} is not one of this voice's {count} speakers.")
 
 
 class _PiperWorkerClient:
@@ -923,9 +1347,12 @@ class _PiperWorkerClient:
         *,
         timeout: float,
         cancel_event: threading.Event,
-        noise_scales: tuple[float, float] | None = None,
+        noise_scale: float | None = None,
+        noise_w: float | None = None,
         sentence_pause_ms: int | None = None,
         sentence_pauses_ms: dict[str, int] | None = None,
+        length_scale: float | None = None,
+        speaker_id: int | None = None,
     ) -> dict:
         if not self.is_alive or self.process.stdin is None:
             raise TtsError("Piper worker is not running.")
@@ -938,8 +1365,14 @@ class _PiperWorkerClient:
             # Word boundaries, for voices exported with phoneme alignments.
             "alignments": True,
         }
-        if noise_scales is not None:
-            request["noise_scale"], request["noise_w_scale"] = noise_scales
+        if noise_scale is not None:
+            request["noise_scale"] = noise_scale
+        if noise_w is not None:
+            request["noise_w_scale"] = noise_w
+        if length_scale is not None:
+            request["length_scale"] = length_scale
+        if speaker_id is not None:
+            request["speaker_id"] = speaker_id
         if sentence_pause_ms is not None:
             request["sentence_pause_ms"] = sentence_pause_ms
         if sentence_pauses_ms is not None:

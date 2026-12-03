@@ -16,6 +16,7 @@ mod llm_server;
 mod memory;
 mod migrate;
 mod models;
+mod narration_settings;
 mod pdf_pages;
 mod pickers;
 mod portal;
@@ -248,6 +249,7 @@ async fn pick_document(
 async fn preview_narration(
     app: AppHandle,
     voice: Option<String>,
+    engine: Option<String>,
     expand_dates: bool,
     expand_citations: bool,
 ) -> Result<serde_json::Value, String> {
@@ -261,18 +263,32 @@ async fn preview_narration(
             .ok_or_else(|| "Choose a document before previewing narration.".to_owned())?;
         let document = validate_document(&selected_path)?;
         let runtime = resolve_runtime(Some(&app))?;
-        let available_voices = discover_voices(&runtime.model_dir)?;
-        let selected_voice = voice
-            .filter(|candidate| available_voices.iter().any(|item| item.id == *candidate))
-            .or_else(|| {
-                available_voices
-                    .iter()
-                    .find(|item| item.is_default)
-                    .map(|item| item.id.clone())
-            })
-            .ok_or_else(|| "No installed Piper voice is available for preview.".to_owned())?;
+        let kokoro = engine.as_deref() == Some("kokoro");
+        let selected_voice = if kokoro {
+            // Planning needs no Kokoro runtime: the voice only sets the language.
+            voice
+                .filter(|candidate| voices::is_kokoro_voice(candidate))
+                .unwrap_or_else(|| voices::DEFAULT_KOKORO_VOICE.to_owned())
+        } else {
+            let available_voices = discover_voices(&runtime.model_dir)?;
+            voice
+                .filter(|candidate| available_voices.iter().any(|item| item.id == *candidate))
+                .or_else(|| {
+                    available_voices
+                        .iter()
+                        .find(|item| item.is_default)
+                        .map(|item| item.id.clone())
+                })
+                .ok_or_else(|| "No installed Piper voice is available for preview.".to_owned())?
+        };
+        let dictionary = narration_settings::dictionary_for_worker(&app_data_dir(&app)?);
         let mut command = process_tree::worker_command(&runtime.python, false);
-        let mut args = vec!["read", "--preview"];
+        let mut args = vec![
+            "read",
+            "--preview",
+            "--engine",
+            if kokoro { "kokoro" } else { "piper" },
+        ];
         if expand_dates {
             args.push("--expand-dates");
         }
@@ -289,6 +305,9 @@ async fn preview_narration(
             .arg("--data-dir")
             .arg(&runtime.model_dir)
             .args(pdf_tool_args(&runtime));
+        if let Some(path) = &dictionary {
+            command.arg("--pronunciations").arg(path);
+        }
         configure_runtime_command(&mut command, &runtime);
         let output = command
             .output()
@@ -309,6 +328,78 @@ async fn preview_narration(
     })
     .await
     .map_err(|e| format!("Preview narration task failed: {e}"))?
+}
+
+/// The user's pronunciation dictionary (Settings → Pronunciation).
+#[tauri::command]
+fn get_pronunciations(
+    app: AppHandle,
+) -> Result<Vec<narration_settings::PronunciationEntry>, String> {
+    narration_settings::load_dictionary(&app_data_dir(&app)?)
+}
+
+/// Replace the pronunciation dictionary; returns the entries as saved.
+#[tauri::command]
+fn save_pronunciations(
+    app: AppHandle,
+    entries: Vec<narration_settings::PronunciationEntry>,
+) -> Result<Vec<narration_settings::PronunciationEntry>, String> {
+    let app_data = app_data_dir(&app)?;
+    fs::create_dir_all(&app_data)
+        .map_err(|error| format!("Could not prepare Sonara's data directory: {error}"))?;
+    narration_settings::save_dictionary(&app_data, entries)
+}
+
+/// The engine-specific settings a voice accepts, as reported by the engine
+/// layer (`sonara.py controls`), so Settings shows only what applies.
+#[tauri::command]
+async fn engine_controls(
+    app: AppHandle,
+    engine: String,
+    voice: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !["piper", "kokoro"].contains(&engine.as_str()) {
+            return Err("Choose Piper or Kokoro as the speech engine.".to_owned());
+        }
+        if voice.is_empty()
+            || !voice
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("Invalid voice name.".to_owned());
+        }
+        let runtime = resolve_runtime(Some(&app))?;
+        let mut command = process_tree::worker_command(&runtime.python, false);
+        command
+            .current_dir(&runtime.project_root)
+            .arg(&runtime.script)
+            .args([
+                "controls",
+                "--engine",
+                &engine,
+                "--voice",
+                &voice,
+                "--data-dir",
+            ])
+            .arg(&runtime.model_dir);
+        configure_runtime_command(&mut command, &runtime);
+        let output = command
+            .output()
+            .map_err(|error| format!("Could not read the engine settings: {error}"))?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+            return Err(if detail.is_empty() {
+                "Could not read the engine settings.".to_owned()
+            } else {
+                detail
+            });
+        }
+        serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("Engine settings returned invalid data: {error}"))
+    })
+    .await
+    .map_err(|e| format!("Engine settings task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -489,7 +580,10 @@ fn start_reading(
     expand_citations: Option<bool>,
     engine: Option<String>,
     resource_profile: Option<String>,
+    engine_settings: Option<narration_settings::EngineSettings>,
 ) -> Result<String, String> {
+    let engine_settings = engine_settings.unwrap_or_default();
+    engine_settings.validate()?;
     let selected_path = state
         .selected_document
         .lock()
@@ -580,7 +674,11 @@ fn start_reading(
         .try_clone()
         .map_err(|error| format!("Could not prepare the local worker log: {error}"))?;
 
+    let dictionary = narration_settings::dictionary_for_worker(&app_data);
+    let engine_args = engine_settings.worker_args(&selected_engine);
     let options = WorkerOptions {
+        pronunciations: dictionary.as_deref(),
+        engine_args: &engine_args,
         voice: &selected_voice,
         variation: &selected_variation,
         engine: &selected_engine,
@@ -1546,6 +1644,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pick_document,
             preview_narration,
+            get_pronunciations,
+            save_pronunciations,
+            engine_controls,
             current_session,
             streaming_session,
             start_reading,

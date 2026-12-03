@@ -42,6 +42,7 @@ Sonara 2.0 and later store desktop data as data version 2:
 | `interrupted-job.json` | The document being prepared, while it is. If Sonara closes mid-run, the next launch offers it again and reuses the finished passages. |
 | `models/piper/`, `models/kokoro/` | Voices and Kokoro downloaded from Settings (installed builds). |
 | `desktop-settings.json` | Close to tray, start in the tray at login, notifications, global shortcuts and their keys. |
+| `pronunciations.json` | The pronunciation dictionary edited in Settings → Pronunciation (see [Narration settings](#narration-settings)). Absent while the dictionary is empty. |
 | `window-state.json` | Window size, maximized and full-screen state, and position where the platform reports one. |
 | `page-render/` | Scratch space for the PDF page view: each rendered page is deleted once it has been read, and pages are cached in memory. |
 
@@ -54,6 +55,45 @@ Each run writes only inside its own directory. A cancelled or failed run is dele
 - `reader-output/` is then removed.
 
 Every step can be repeated, so an upgrade interrupted by a crash finishes on the next launch. The upgrade is one-way: Sonara 1.x reading version 2 data shows an empty library, and `library.json.v1.bak` restores it by hand. A library, progress file or `data-version` from a newer Sonara is refused rather than overwritten.
+
+## Narration settings
+
+### Pronunciation dictionary
+
+Settings → Pronunciation, or `sonara.py read --pronunciations FILE`. The file is JSON:
+
+```json
+{
+  "version": 1,
+  "entries": [
+    {"id": "siobhan", "source": "Siobhan", "spoken": "shiv-AWN", "language": "en", "case_sensitive": false},
+    {"id": "wroclaw", "source": "Wrocław", "spoken": "VROTS-wahf", "language": ""}
+  ]
+}
+```
+
+- `source` is matched as a whole word or phrase, ignoring case unless `case_sensitive` is true. `spoken` is what the voice is given instead. Only the spoken text changes: the reading view, read-along and saved positions keep the document's own text.
+- `language` scopes an entry. Empty applies to every voice, `en` to every English voice, `en_GB` to that locale only. When several entries match the same word, the most specific scope wins; when entries overlap ("Joaquín" and "Joaquín Okonkwo"), the longer one wins.
+- An entry that does not occur in a document is fine. Up to 2,000 entries of up to 200 characters each; `id` is up to 64 letters, digits, `.`, `-` or `_`, and each word may appear once per language.
+- Precedence: built-in rules < dictionary < pronunciation overrides passed by code. The narration preview marks each word the dictionary replaced.
+
+### Engine settings
+
+Each engine has its own settings. Piper's and Kokoro's controls mean different things and are never applied to the other engine. Settings → Piper settings / Kokoro settings lists what the selected voice reports (`sonara.py controls --engine piper|kokoro --voice VOICE` prints the same list as JSON). An unchanged setting keeps the voice's own value and sends nothing.
+
+| Engine | CLI flag | Range | Default | What it changes |
+|---|---|---|---|---|
+| Piper | `--piper-length-scale` | 0.5–2.0 | the voice's `length_scale` (1.0 for the bundled voices) | Phoneme length before the reading speed is applied; higher is slower |
+| Piper | `--piper-noise-scale` | 0–1 | the voice's (0.667) | Waveform variation. Replaces the `--variation` preset's value |
+| Piper | `--piper-noise-w` | 0–1 | the voice's (0.8) | Phoneme timing variation. Replaces the `--variation` preset's value |
+| Piper | `--piper-speaker` | name or number | first speaker | Multi-speaker voices only; refused for single-speaker voices |
+| Both | `--sentence-pauses` | `fixed`, `punctuation` | `fixed` | Pause between sentences of a passage; `punctuation` lengthens it after "?" and "!" |
+| Kokoro | `--kokoro-sentence-pause` | 0–1.5 s | 0.25 | Silence after a sentence inside a passage, placed with Kokoro's phoneme timings |
+| Kokoro | `--kokoro-clause-pause` | 0–1 s | 0.1 | Silence after a comma, semicolon or colon |
+| Kokoro | `--kokoro-joins` | `batch`, `continuous` | `batch` | How text over 510 phonemes is split: separately, or in overlapping windows that carry intonation across the join (about 1.4 times the work) |
+| Kokoro | `--kokoro-grouping` | `off`, `on` | `off` | Speak short neighbouring passages (under 20 words, up to 60 together) in one request and cut the audio apart at the silences between them. Experimental |
+
+Measured effects are in docs/BENCHMARKS.md section 8. In short, a lower `noise_w` makes takes more alike and speech slightly faster, and a higher one makes them less alike; `noise_scale` made no consistent difference to timing. None of these is a quality improvement until listeners say so.
 
 ## AI providers
 

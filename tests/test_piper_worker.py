@@ -189,3 +189,52 @@ class PunctuationPauseTests(unittest.TestCase):
         for value in ({}, {"?": 280}, {"": 200, ",": 100}, {"": 5000}, [200], {"": "200"}):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 _sentence_pauses(value)
+
+
+class WorkerSettingsTests(unittest.TestCase):
+    def test_length_scale_defaults_to_the_voice_and_is_bounded(self):
+        from piper_worker import _length_scale
+
+        self.assertEqual(_length_scale(SimpleNamespace(length_scale=1.2), None), 1.2)
+        self.assertEqual(_length_scale(SimpleNamespace(length_scale=1.2), 0.9), 0.9)
+        for bad in (0.1, 3, "1", True, float("nan")):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                _length_scale(SimpleNamespace(length_scale=1.0), bad)
+
+    def test_speaker_must_belong_to_a_multi_speaker_voice(self):
+        from piper_worker import _speaker_id
+
+        self.assertIsNone(_speaker_id(SimpleNamespace(num_speakers=1), None))
+        self.assertEqual(_speaker_id(SimpleNamespace(num_speakers=4), 3), 3)
+        for config, value in ((SimpleNamespace(num_speakers=1), 0), (SimpleNamespace(num_speakers=4), 4), (SimpleNamespace(num_speakers=4), "1")):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                _speaker_id(config, value)
+
+    def test_a_malformed_request_line_is_answered_and_the_worker_keeps_serving(self):
+        import io
+        import json
+        import sys
+        from unittest.mock import patch
+
+        import piper_worker
+
+        class FakeVoice:
+            config = SimpleNamespace(sample_rate=RATE, speaker_id_map={}, length_scale=1.0, num_speakers=1,
+                                     noise_scale=0.667, noise_w_scale=0.8)
+
+            def synthesize(self, text, *, syn_config, include_alignments=False):
+                yield SimpleNamespace(audio_int16_bytes=sentence(200), phonemes=list("hˈɛloʊ."))
+
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "voice.onnx.json"
+            config.write_text("{}", encoding="utf-8")
+            output = Path(temp) / "out.wav"
+            lines = "not json\n[1, 2]\n" + json.dumps({"id": "ok", "text": "Hello.", "speed": 1.0, "output_path": str(output)}) + "\n"
+            sent = []
+            with patch.object(piper_worker, "_load_voice", return_value=FakeVoice()), \
+                    patch.object(piper_worker, "_send", side_effect=sent.append), \
+                    patch.object(sys, "argv", ["piper_worker.py", str(Path(temp) / "voice.onnx"), str(config)]), \
+                    patch.object(sys, "stdin", io.StringIO(lines)):
+                self.assertEqual(piper_worker.main(), 0)
+        self.assertEqual(sent[0]["type"], "ready")
+        self.assertEqual([message.get("ok") for message in sent[1:]], [False, False, True])

@@ -8,10 +8,27 @@ This file records notable user-facing changes. The `v1.0.0` GitHub release exist
 
 - Every passage is checked after it is spoken. Audio that is silent although the passage has words, or far too short for them, is made again once; if it fails again, the passage shows an error (with Retry and Skip) instead of playing with words missing. Audio that is clipped or has a silence of more than 3 seconds is also made again once, and the better of the two takes is kept.
 - `--sentence-pauses punctuation` (CLI, experimental) gives Piper a longer pause after a question or an exclamation than after a statement inside a passage, instead of the same pause after every sentence. It stays off by default until the blind listening comparison prefers it (`listening_eval.py --corpus narration --pause-arm`).
+- A pronunciation dictionary in Settings → Pronunciation (and `--pronunciations FILE` on the CLI): teach the voice names and unusual words, for every language or one. Only the spoken text changes, and the narration preview marks each word your dictionary replaced.
+- Engine settings in Settings: Piper's tempo, voice variation and rhythm variation (and the speaker of multi-speaker voices on the CLI); Kokoro's pauses after sentences and commas and how it joins long passages. Each engine keeps its own values, and the defaults are the voice's own. `sonara.py controls` lists them as JSON. Measured effects are in docs/BENCHMARKS.md section 8.
+- `--sentence-pauses punctuation` now also works with Kokoro, and both engines show it in Settings.
+- Kokoro can speak short neighbouring passages, such as list items or short lines of dialogue, in one request so they sound connected instead of like separate recordings (Settings → Kokoro settings → Short passages; experimental, off by default). Read-along and seeking still follow each passage.
+- Each passage carries a prosody plan: sentence type, dialogue and speaker, delivery, emphasis, pace and context. Engines only use the pauses from it for now; the rest is recorded for later work.
 - A fixed evaluation corpus (`narration_corpus.py`) with headings, a list, dialogue, hesitation, numbers, names, questions and long narration, and `narration_eval.py`, which measures speaking rate, pauses, level, clipping, retries and take-to-take variation on it. Its baseline for every installed voice is in docs/BENCHMARKS.md.
+
+### Changed
+
+- Passages are matched by loudness as the ear hears it (K-weighted, as in ITU-R BS.1770) instead of by RMS level. Kokoro voices were about 1 dB quieter than Piper voices; all voices are now within about half a decibel. Cached speech is made again once, because the finished audio changed.
+- Listening comparison packs (`listening_eval.py`) are matched to −23 LUFS integrated loudness instead of whole-clip RMS, so no engine is played louder than another. The facilitator key records each clip's loudness (`gain_db`, `loudness_lufs`; `rms_gain_db` is gone). `narration_eval.py` reports integrated loudness.
+
+- Piper reads punctuation the way a reader would. A "..." in the middle of a sentence, a dash between words and a parenthetical aside now get a pause; Piper used to run "I... I" together and drop brackets without a break. Kokoro, which already pauses at them, is unchanged. Bullets such as "•" and "▪" are no longer read aloud.
+- In PDFs, Word documents and EPUBs, short title-like lines and numbered headings are spoken as headings, and lines starting with a bullet or "1." as list items, even when the file did not mark them, so they get the matching pauses.
+- The narration preview shows the text the selected engine will be given; it used to show Piper's even with Kokoro selected.
+- Cached speech is made again once, because the spoken text of some passages changed.
 
 ### Fixed
 
+- Piper voices whose configuration sets its own tempo (`length_scale`) were read at the default tempo instead.
+- A malformed request stopped the Piper speech worker with an internal error instead of reporting it and carrying on.
 - The assistant's embedded model crashed on most computers. The installers compiled llama.cpp for the build server's processor, including AVX-512 instructions that most laptops and many desktops lack, so the assistant stopped with "Sonara's local LLM worker exited without a response" as soon as it loaded a model. It is now built for a fixed baseline (AVX2 on x86_64), and the Linux build fails if AVX-512 code appears again.
 - Markdown documents are read by their Markdown structure. The reading view showed the markup: `#` before headings, a list whose items had no blank lines between them as one line with its dashes, `**` and link syntax. A title-cased line such as a byline could become a heading. Now each heading, list item, quote and table row is its own passage, headings come only from `#` or underlines, and the text is shown and spoken without markup. Plain text files are unchanged.
 

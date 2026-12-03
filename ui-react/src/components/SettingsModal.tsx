@@ -6,6 +6,8 @@ import { DesktopSection } from "./DesktopSection";
 import { LlamaServerPanel } from "./LlamaServerPanel";
 import { useModalDialog } from "../hooks/useModalDialog";
 import { ModelDownloads } from "./ModelDownloads";
+import { EngineSettingsSection } from "./EngineSettingsSection";
+import { PronunciationSection } from "./PronunciationSection";
 import {
   type FrontendSession,
   type VoiceInfo,
@@ -14,6 +16,7 @@ import {
   type PiperVariation,
   type SpeechEngine,
   type ResourceProfile,
+  type EngineSettingValues,
   loadStoredLlmConfig,
   saveStoredLlmConfig,
   llmTestConnection,
@@ -46,6 +49,9 @@ interface Props {
   onExpandCitationsChange?: (enabled: boolean) => void;
   /** Called after a speech model is downloaded; reloads the voice lists. */
   onModelsChanged?: () => void;
+  /** The selected engine's own settings (11.C), by control name. */
+  engineSettings?: EngineSettingValues;
+  onEngineSettingChange?: (name: string, value: number | string | null) => void;
 }
 
 const SPEED_PRESETS = [
@@ -76,6 +82,8 @@ export const SettingsModal: FC<Props> = ({
   expandCitations = false,
   onExpandCitationsChange,
   onModelsChanged,
+  engineSettings = {},
+  onEngineSettingChange,
 }) => {
   const [llmConfig, setLlmConfig] = useState<LlmConfig>(() => loadStoredLlmConfig());
   const [isTesting, setIsTesting] = useState(false);
@@ -285,6 +293,15 @@ export const SettingsModal: FC<Props> = ({
           </label>
         </div>}
 
+        {isTauriAvailable() && selectedVoice && onEngineSettingChange && (
+          <EngineSettingsSection
+            engine={speechEngine}
+            voice={selectedVoice}
+            values={engineSettings}
+            onChange={onEngineSettingChange}
+          />
+        )}
+
         <div className="settings-section">
           <h3 className="settings-section-title">Spoken text adjustments</h3>
           <p className="settings-section-desc">
@@ -309,6 +326,8 @@ export const SettingsModal: FC<Props> = ({
             <span className="llm-toggle-text"><strong>Read bracketed numeric citations</strong><span className="llm-toggle-sub">For example, [12, 14] becomes “references twelve and fourteen.”</span></span>
           </label>
         </div>
+
+        {isTauriAvailable() && <PronunciationSection />}
 
         <div className="settings-section">
           <h3 className="settings-section-title">Resource profile</h3>

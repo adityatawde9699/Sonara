@@ -37,6 +37,10 @@ pub(crate) struct WorkerOptions<'a> {
     pub(crate) expand_citations: bool,
     /// The synthesis cache shared by every run (`audio-cache/`).
     pub(crate) cache_dir: &'a Path,
+    /// The user's pronunciation dictionary, when it has entries.
+    pub(crate) pronunciations: Option<&'a Path>,
+    /// Engine-specific settings, already validated, as `read` flags.
+    pub(crate) engine_args: &'a [String],
 }
 
 pub(crate) fn spawn_sonara_worker(
@@ -95,6 +99,10 @@ pub(crate) fn spawn_sonara_worker(
     if options.expand_citations {
         command.arg("--expand-citations");
     }
+    if let Some(path) = options.pronunciations {
+        command.arg("--pronunciations").arg(path);
+    }
+    command.args(options.engine_args);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn()?;

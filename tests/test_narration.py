@@ -57,7 +57,11 @@ class NarrationSegmentationTests(unittest.TestCase):
         text = '“Ready?” she asked. Wait… Then go!'
         plan = build_narration_plan(make_document(("paragraph", "poppler_block", text)))
         self.assertEqual(len(plan.units), 1)
-        self.assertEqual(plan.units[0].spoken_text, '“Ready?” she asked. Wait… Then go!')
+        # Piper's espeak drops a mid-passage ellipsis without a pause; a
+        # spaced dash keeps one. Kokoro reads the ellipsis itself.
+        self.assertEqual(plan.units[0].spoken_text, '“Ready?” she asked. Wait — Then go!')
+        kokoro = build_narration_plan(make_document(("paragraph", "poppler_block", text)), engine="kokoro")
+        self.assertEqual(kokoro.units[0].spoken_text, text)
         self.assertEqual(plan.units[0].content_type, "dialogue_candidate")
         self.assertEqual(plan.units[0].pause_after_ms, 460)
 
@@ -456,3 +460,174 @@ class SentencePauseStyleTests(unittest.TestCase):
         self.assertEqual(voice_profile("unknown-voice").sentence_pauses("punctuation")["?"], 280)
         with self.assertRaises(ValueError):
             voice_profile("en_US-ryan-medium").sentence_pauses("slow")
+
+
+def plan_for(text, kind=("paragraph", "poppler_block"), **kwargs):
+    return build_narration_plan(make_document((*kind, text)), **kwargs)
+
+
+class EnginePunctuationTests(unittest.TestCase):
+    def test_piper_speaks_dropped_punctuation_as_pauses(self):
+        cases = {
+            "He waited—one breath—then spoke.": "He waited — one breath — then spoke.",
+            "Use -- not that.": "Use — not that.",
+            "I... I didn't know.": "I — I didn't know.",
+            "Well...I suppose.": "Well — I suppose.",
+            "...and then it rang.": "and then it rang.",
+            "The result (as expected) was clear.": "The result, as expected, was clear.",
+            "(As noted) we left.": "As noted, we left.",
+            "It ends here (see the notes).": "It ends here, see the notes.",
+        }
+        for source, expected in cases.items():
+            self.assertEqual(plan_for(source).units[0].spoken_text, expected, source)
+
+    def test_labels_ranges_and_final_ellipses_are_left_alone(self):
+        for text in ("Item (a) and word(s) and (B2).", "The end...", 'He said "I suppose..." and left.'):
+            self.assertEqual(plan_for(text).units[0].spoken_text, text, text)
+
+    def test_kokoro_keeps_the_marks_its_phonemizer_reads(self):
+        text = "He waited—one breath. I... I (as expected) knew."
+        self.assertEqual(plan_for(text, engine="kokoro").units[0].spoken_text, text)
+        with self.assertRaises(ValueError):
+            plan_for(text, engine="xtts")
+
+    def test_changes_map_back_to_the_source_marks(self):
+        text = "He waited—one breath."
+        unit = plan_for(text).units[0]
+        change = next(c for c in unit.applied_overrides if c.override_id == "auto:piper:dash")
+        self.assertEqual(text[change.source_start:change.source_end], "—")
+        self.assertEqual(unit.source_text, text)
+
+    def test_bullet_glyphs_are_not_read_aloud_by_any_engine(self):
+        # espeak reads "▪" as "black small square".
+        for engine in ("piper", "kokoro"):
+            plan = plan_for("▪ waterproof boots", kind=("list_item", "text_marker"), engine=engine)
+            self.assertEqual(plan.units[0].spoken_text, "waterproof boots")
+
+
+class UnmarkedStructureTests(unittest.TestCase):
+    def test_typed_bullets_and_title_lines_in_docx_pdf_and_epub(self):
+        for source in ("docx_paragraph", "poppler_block", "epub_paragraph"):
+            self.assertEqual(plan_for("• first point", kind=("paragraph", source)).units[0].content_type, "list_item")
+            self.assertEqual(plan_for("(b) second point", kind=("paragraph", source)).units[0].content_type, "list_item")
+            heading = plan_for("2.3 Sampling Methods", kind=("paragraph", source)).units[0]
+            self.assertEqual((heading.content_type, heading.spoken_text), ("heading", "2.3 Sampling Methods."))
+
+    def test_sentences_and_other_extractors_are_not_reclassified(self):
+        self.assertEqual(plan_for("A short line without a period", kind=("paragraph", "docx_paragraph")).units[0].content_type, "paragraph")
+        self.assertEqual(plan_for("Results Were Clear.", kind=("paragraph", "docx_paragraph")).units[0].content_type, "paragraph")
+        # Plain text and Markdown already decide headings in the extractor.
+        self.assertEqual(plan_for("Results and Discussion", kind=("paragraph", "txt_paragraph")).units[0].content_type, "paragraph")
+
+    def test_scene_breaks(self):
+        for text in ("* * *", "***", "#", "---", "• • •"):
+            self.assertEqual(plan_for(text, kind=("paragraph", "txt_paragraph")).units[0].content_type, "scene_break", text)
+
+
+class PronunciationDictionaryTests(unittest.TestCase):
+    def entries(self, *items):
+        from narration import parse_pronunciation_dictionary
+
+        return parse_pronunciation_dictionary({"version": 1, "entries": [
+            {"id": f"e{index}", "source": source, "spoken": spoken, "language": language}
+            for index, (source, spoken, language) in enumerate(items)
+        ]})
+
+    def test_entries_apply_by_language_scope_and_unused_entries_are_fine(self):
+        entries = self.entries(("Siobhan", "shiv-AWN", "en"), ("Wrocław", "VROTS-wahf", ""), ("Joaquín", "ho-a-KEEN", "es"), ("Unused", "x", ""))
+        unit = plan_for("Siobhan flew to Wrocław with Joaquín.", language="en_GB", pronunciation_dictionary=entries).units[0]
+        self.assertEqual(unit.spoken_text, "shiv-AWN flew to VROTS-wahf with Joaquín.")
+        self.assertEqual({c.override_id for c in unit.applied_overrides}, {"dict:e0", "dict:e1"})
+        self.assertEqual(unit.applied_overrides[0].matched_source_text, "Siobhan")
+
+    def test_specific_scope_and_longer_phrase_win(self):
+        entries = self.entries(("Joaquín", "wah-KEEN", "en"), ("Joaquín Okonkwo", "wah-KEEN oh-KONK-woh", "en_US"),
+                               ("Aoife", "EE-fa", ""), ("aoife", "EE-feh", "en_US"))
+        unit = plan_for("Joaquín Okonkwo met Joaquín and Aoife.", language="en_US", pronunciation_dictionary=entries).units[0]
+        self.assertEqual(unit.spoken_text, "wah-KEEN oh-KONK-woh met wah-KEEN and EE-feh.")
+
+    def test_explicit_overrides_win_over_the_dictionary(self):
+        entries = self.entries(("Siobhan", "shiv-AWN", ""))
+        plan = build_narration_plan(
+            make_document(("paragraph", "poppler_block", "Siobhan left.")),
+            [PronunciationOverride("o1", "Siobhan", "Shivaun")],
+            pronunciation_dictionary=entries,
+        )
+        self.assertEqual(plan.units[0].spoken_text, "Shivaun left.")
+
+    def test_invalid_dictionaries_are_rejected_with_a_reason(self):
+        from narration import NarrationError, load_pronunciation_dictionary, parse_pronunciation_dictionary
+        import tempfile
+        from pathlib import Path
+
+        for bad in ({"entries": []}, {"version": 1, "entries": {}}, {"version": 1, "entries": [{"id": "a", "source": "", "spoken": "x"}]},
+                    {"version": 1, "entries": [{"id": "a", "source": "x", "spoken": "y", "language": "English"}]},
+                    {"version": 1, "entries": [{"id": "a", "source": "x", "spoken": "y"}, {"id": "a", "source": "z", "spoken": "y"}]},
+                    {"version": 1, "entries": [{"id": "a", "source": "X", "spoken": "y"}, {"id": "b", "source": "x", "spoken": "z"}]}):
+            with self.assertRaises(NarrationError, msg=bad):
+                parse_pronunciation_dictionary(bad)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "pronunciations.json"
+            self.assertEqual(load_pronunciation_dictionary(path), ())
+            path.write_text("{not json", encoding="utf-8")
+            with self.assertRaises(NarrationError):
+                load_pronunciation_dictionary(path)
+
+
+class ProsodyPlanTests(unittest.TestCase):
+    def dialogue_plan(self):
+        return build_narration_plan(make_document(
+            ("paragraph", "txt_paragraph", '"Are the samples labelled?" Mara asked.'),
+            ("paragraph", "txt_paragraph", '"Most of them," said Theo. "The last crate is in the truck."'),
+            ("paragraph", "txt_paragraph", '"I... I didn\'t know," she whispered. He waited. Why? It rang!'),
+            ("paragraph", "txt_paragraph", "* * *"),
+            ("paragraph", "txt_paragraph", "Morning came. The **only** road was CLOSED."),
+        ), voice="en_US-ryan-medium")
+
+    def test_sentences_carry_type_role_speaker_and_delivery(self):
+        units = self.dialogue_plan().units
+        first = units[0].prosody.sentences
+        self.assertEqual([(s.sentence_type, s.role, s.speaker) for s in first], [("question", "dialogue", "Mara")])
+        self.assertTrue(units[1].prosody.speaker_change)
+        self.assertEqual(units[1].prosody.speaker, "Theo")
+        third = units[2].prosody.sentences
+        self.assertEqual([s.sentence_type for s in third], ["statement", "statement", "question", "exclamation"])
+        self.assertEqual((third[0].role, third[0].delivery, third[0].speaker), ("dialogue", "soft", "she"))
+        self.assertEqual(third[1].role, "narration")
+        self.assertEqual(third[3].delivery, "energetic")
+
+    def test_pauses_context_and_emphasis(self):
+        units = self.dialogue_plan().units
+        third = units[2].prosody.sentences
+        # Inside a unit: the punctuation pause; the last sentence: the unit pause.
+        self.assertEqual([s.pause_after_ms for s in third], [200, 200, 280, units[2].pause_after_ms])
+        self.assertEqual(units[3].content_type, "scene_break")
+        self.assertEqual(units[4].prosody.context, "new_scene")
+        self.assertEqual(units[1].prosody.context, "new_paragraph")
+        text = units[4].source_text
+        self.assertEqual([text[a:b] for a, b in units[4].prosody.sentences[1].emphasis], ["only", "CLOSED"])
+
+    def test_every_field_records_how_each_engine_expresses_it(self):
+        from narration import PROSODY_EXPRESSION, SentenceProsody, UnitProsody
+        from dataclasses import fields
+
+        planned = {f.name for f in fields(SentenceProsody)} | {f.name for f in fields(UnitProsody)}
+        for name in ("sentence_type", "pace", "emphasis", "dialogue", "delivery", "context"):
+            self.assertIn(name, planned | {"pause"})
+            self.assertEqual(set(PROSODY_EXPRESSION[name]), {"piper", "kokoro"})
+        self.assertIn("pause", PROSODY_EXPRESSION)
+
+    def test_short_related_units_share_a_synthesis_group(self):
+        units = self.dialogue_plan().units
+        self.assertIsNotNone(units[0].synthesis_group)
+        self.assertEqual(units[0].synthesis_group, units[1].synthesis_group)
+        # Never across a scene break or heading.
+        self.assertIsNone(units[3].synthesis_group)
+        self.assertNotEqual(units[4].synthesis_group, units[2].synthesis_group)
+        long = " ".join(["Word"] * 70) + "."
+        plan = build_narration_plan(make_document(("paragraph", "p", long), ("paragraph", "p", "Short one.")))
+        self.assertEqual([unit.synthesis_group for unit in plan.units], [None, None])
+
+    def test_plan_json_includes_prosody(self):
+        data = json.loads(self.dialogue_plan().to_json())
+        self.assertEqual(data["units"][0]["prosody"]["sentences"][0]["speaker"], "Mara")

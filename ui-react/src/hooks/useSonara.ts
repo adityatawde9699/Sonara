@@ -21,7 +21,7 @@ import {
 } from "../lib/tauri";
 import { isModalDialogOpen } from "./useModalDialog";
 import { getChunkStarts, useAudioPlayer } from "./useAudioPlayer";
-import { DEFAULT_PIPER_VOICE, useSpeechSettings } from "./useSpeechSettings";
+import { useSpeechSettings } from "./useSpeechSettings";
 
 export type { PlayerState } from "./useAudioPlayer";
 
@@ -96,7 +96,7 @@ export function useSonara() {
   const settings = useSpeechSettings(tauriAvailable);
   const player = useAudioPlayer();
   const { openSession, appendChunks, completeSession, suspend, togglePlayback, seekRelative, seekTo, seekToEnd, adjustSpeed } = player;
-  const { selectedVoice, piperVariation, expandDates, expandCitations, speechEngine, resourceProfile } = settings;
+  const { selectedVoice, piperVariation, expandDates, expandCitations, speechEngine, resourceProfile, engineSettings } = settings;
 
   // ── Sessions and the library ────────────────────────────────────
 
@@ -250,16 +250,16 @@ export function useSonara() {
     setPhase("synthesizing");
     setStatusText(`Preparing speech with the local ${speechEngine === "kokoro" ? "Kokoro" : "Piper"} voice…`);
     try {
-      await startReading(selectedVoice, piperVariation, expandDates, expandCitations, speechEngine, resourceProfile);
+      await startReading(selectedVoice, piperVariation, expandDates, expandCitations, speechEngine, resourceProfile, engineSettings);
     } catch (error) {
       setPhase("selected");
       setErrorText(String(error));
     }
-  }, [suspend, selectedVoice, piperVariation, expandDates, expandCitations, speechEngine, resourceProfile]);
+  }, [suspend, selectedVoice, piperVariation, expandDates, expandCitations, speechEngine, resourceProfile, engineSettings]);
 
   const previewCurrentNarration = useCallback((): Promise<NarrationPreview> => {
-    // Kokoro has no Piper lexicon, so preview with the default Piper voice.
-    return fetchNarrationPreview(speechEngine === "kokoro" ? DEFAULT_PIPER_VOICE : selectedVoice, expandDates, expandCitations);
+    // Text preparation is engine-specific, so preview with the engine in use.
+    return fetchNarrationPreview(selectedVoice, expandDates, expandCitations, speechEngine);
   }, [selectedVoice, expandDates, expandCitations, speechEngine]);
 
   const cancelSynthesis = useCallback(async () => {
@@ -452,6 +452,8 @@ export function useSonara() {
     setExpandDates: settings.setExpandDates,
     expandCitations,
     setExpandCitations: settings.setExpandCitations,
+    engineSettings,
+    setEngineSetting: settings.setEngineSetting,
     previewCurrentNarration,
     selectedVoiceName: settings.selectedVoiceName,
 

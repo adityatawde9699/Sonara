@@ -231,6 +231,63 @@ class CliTests(unittest.TestCase):
         self.assertIn("October twenty-seventh", preview["units"][0]["spokenText"])
         self.assertIn("2026-10-27", [change["matchedSourceText"] for change in preview["units"][0]["changes"]])
 
+    def test_preview_shows_dictionary_entries_and_engine_specific_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            document = root / "sample.txt"
+            document.write_text("Siobhan waited—one breath.", encoding="utf-8")
+            dictionary = root / "pronunciations.json"
+            dictionary.write_text(json.dumps({"version": 1, "entries": [
+                {"id": "siobhan", "source": "Siobhan", "spoken": "shiv-AWN", "language": "en"},
+                {"id": "unused", "source": "Okonkwo", "spoken": "oh-KONK-woh", "language": ""},
+            ]}), encoding="utf-8")
+            common = ["read", str(document), "--data-dir", str(root), "--preview", "--pronunciations", str(dictionary)]
+            piper = sonara.preview_document(sonara.build_parser().parse_args([*common, "--voice", "en_US-ryan-medium"]))
+            kokoro = sonara.preview_document(sonara.build_parser().parse_args([*common, "--voice", "af_heart", "--engine", "kokoro"]))
+            dictionary.write_text("[]", encoding="utf-8")
+            with self.assertRaises(sonara.SonaraError):
+                sonara.preview_document(sonara.build_parser().parse_args([*common, "--voice", "en_US-ryan-medium"]))
+
+        self.assertEqual(piper["units"][0]["spokenText"], "shiv-AWN waited — one breath.")
+        self.assertEqual({(c["overrideId"], c["origin"]) for c in piper["units"][0]["changes"]},
+                         {("dict:siobhan", "dictionary"), ("auto:piper:dash", "automatic")})
+        self.assertEqual((kokoro["engine"], kokoro["language"]), ("kokoro", "en_US"))
+        self.assertEqual(kokoro["units"][0]["spokenText"], "shiv-AWN waited—one breath.")
+
+    def test_controls_lists_engine_specific_settings(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "en_US-test-medium.onnx.json").write_text(json.dumps({"inference": {"noise_scale": 0.5}}), encoding="utf-8")
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(sonara.main(["controls", "--voice", "en_US-test-medium", "--data-dir", str(root)]), 0)
+            piper = json.loads(output.getvalue())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.assertEqual(sonara.main(["controls", "--engine", "kokoro", "--voice", "af_heart"]), 0)
+            kokoro = json.loads(output.getvalue())
+        self.assertEqual([c["name"] for c in piper["controls"]], ["length_scale", "noise_scale", "noise_w", "sentence_pauses"])
+        self.assertEqual(piper["controls"][1]["default"], 0.5)
+        self.assertEqual([c["name"] for c in kokoro["controls"]], ["sentence_pause", "clause_pause", "sentence_pauses", "joins", "grouping"])
+
+    def test_engine_settings_are_validated_before_synthesis(self):
+        args = sonara.build_parser().parse_args([
+            "read", "x.txt", "--voice", "en_US-ryan-medium", "--data-dir", ".", "--piper-noise-w", "1.5",
+        ])
+        with self.assertRaises(sonara.SonaraError):
+            sonara._piper_settings(args)
+        args = sonara.build_parser().parse_args([
+            "read", "x.txt", "--voice", "af_heart", "--engine", "kokoro", "--data-dir", ".",
+            "--kokoro-sentence-pause", "0.4", "--sentence-pauses", "punctuation", "--kokoro-joins", "continuous",
+            "--kokoro-grouping", "on",
+        ])
+        settings = sonara._kokoro_settings(args)
+        self.assertEqual((settings.sentence_pause_s, settings.clause_pause_s, settings.sentence_pauses, settings.joins, settings.grouping),
+                         (0.4, 0.1, "punctuation", "continuous", True))
+        # Grouping changes the audio, so it stays off until listeners prefer it.
+        default = sonara._kokoro_settings(sonara.build_parser().parse_args(["read", "x.txt", "--voice", "af_heart", "--engine", "kokoro", "--data-dir", "."]))
+        self.assertFalse(default.grouping)
+
     def test_large_documents_are_rejected_until_chunking_exists(self):
         with self.assertRaisesRegex(sonara.SonaraError, "100 KB"):
             sonara.synthesize("x" * 100_001, "voice", Path("models"), Path("out.wav"), "piper")

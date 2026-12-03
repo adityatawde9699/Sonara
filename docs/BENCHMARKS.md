@@ -264,7 +264,7 @@ What Sonara does with this (`narration.VoiceProfile`):
 - **Variation presets.** For ryan, lessac and bryce, `less` is `noise_scale` 0.5 / `noise_w` 0.5 and `more` is 0.8 / 1.0. john's are 0.5 / 0.4 and 0.75 / 0.85, so "more" stays clear of its unstable range. `voice_default` still sends nothing and uses the voice's own config.
 - **Finishing** (`audio_processing.py`, applied to every chunk before caching):
   - Edge silence is trimmed to 15 ms before and 40 ms after the speech. A frame counts as silence when it is more than 45 dB under the loudest frame.
-  - Speech is matched to −18 dBFS by two-stage gated RMS, with a −1 dBFS peak ceiling and at most ±12 dB of gain.
+  - Speech is matched to −18 dBFS by two-stage gated RMS, with a −1 dBFS peak ceiling and at most ±12 dB of gain. (Since `finish-2`, by K-weighted loudness instead; see section 8.)
   - Each chunk gets a 5 ms fade-in and a 15 ms fade-out.
   - The Piper worker also trims each sentence's edges before inserting the sentence pause.
 
@@ -323,7 +323,72 @@ Linux x86_64, Intel Core i7-13620H, Python 3.14 (Piper 1.8) and 3.12 (kokoro-onn
 - **Kokoro leaves longer pauses than Piper** (medians 350–390 ms against 205–320 ms) and repeats itself exactly; Piper's takes differ by up to 0.5 s per passage (john up to 1.1 s), from its noise sampling. John's larger spread under the punctuation style is that noise, not the style, which adds a fixed length.
 - **Levels are consistent**: every clip is within 0.5 dB of the −18 dBFS target except one am_michael passage (−19.4 dBFS, limited by its peak ceiling), and nothing clips.
 
-Reproduce (about 3 and 4 minutes on this machine):
+### Loudness: RMS matching against K-weighted loudness (`finish-2`)
+
+`narration_eval.py` now also reports ITU-R BS.1770-4 integrated loudness (`integrated_loudness_lufs` in `audio_processing.py`; a 997 Hz sine at 0 dBFS reads −3.01 LUFS, as the standard requires). Measured on the clips above, RMS matching left a gap between the engines: at the same −18 dBFS RMS, Kokoro voices were about 1.2 LU quieter than Piper voices, because they have less energy in the range the ear weights most. Within one voice, passages varied by up to 0.9 LU.
+
+Finishing now matches each unit by K-weighted speech loudness (`speech_loudness_lufs`: K-weighting, then the same 10 ms two-stage gate) to −18.5, about −20 LUFS integrated. The 10 ms gate reads 1.3 to 1.9 LU above BS.1770, because it also drops the gaps between words; it is used because BS.1770's 400 ms blocks are longer than a short heading. Same runs and takes as the table above:
+
+| Voice | Mean LUFS, RMS matching (`finish-1`) | Mean LUFS, loudness matching (`finish-2`) | Range of clips, `finish-2` |
+|---|---|---|---|
+| Piper bryce | −19.76 | −20.19 | −20.36 to −20.06 |
+| Piper john | −19.59 | −20.03 | −20.65 to −19.75 |
+| Piper lessac | −20.10 | −20.19 | −20.60 to −19.99 |
+| Piper ryan | −19.85 | −20.08 | −20.44 to −19.75 |
+| Kokoro af_heart | −20.93 | −20.08 | −20.43 to −19.80 |
+| Kokoro am_michael | −21.45 | −20.59 | −22.56 to −19.76 |
+| Kokoro bf_emma | −20.83 | −20.10 | −20.23 to −20.01 |
+
+The spread of voice means falls from 1.86 LU to 0.56 LU, and to 0.16 LU without am_michael. Two am_michael passages (numbers, long narration) stay about 2 LU quiet: one unit's peak reaches the −1 dBFS ceiling before it reaches the target. Lifting them would need a limiter, which the plan rules out by default. Speaking rate, pauses, validation and take spread are unchanged; no clip failed or was retried.
+
+**Boundaries.** No click detector was added. Every join Sonara makes is faded (5 ms in and 15 ms out at unit edges, and the Piper worker fades each sentence before the sentence pause). The only unfaded joins are inside kokoro-onnx, which splits text over 510 phonemes into batches (corpus units reach 472) and cuts each batch where the signal is 60 dB below its peak, so the step at the join is inaudible. A simple second-difference detector, tried on these clips, fired on glottal pulses in clean speech (131 times in one john clip), so it would only produce false alarms.
+
+### Text preparation, engine settings and grouping (2026-12-03, ruleset `rules-8`)
+
+Same corpus, machine and pipeline as above; every condition ran in one session so the conditions compare with each other. As before, these describe the audio, not which version sounds better. No clip failed, was retried or was flagged by validation.
+
+**Piper punctuation preparation (11.A)**, `--piper-respelling on,off`, 3 takes. Speaking rate does not change (within 0.03 words/s for every voice), nor does level. The effect is where it was aimed, the hesitation passage: with the respelling, takes have more pauses (bryce 8–10 against 7–9, lessac 9 against 6–7, john 7–8 against 5–8; ryan unchanged), and the passage is 0.1 to 1.0 s longer (ryan to lessac), because "I... I" and the dash now get a pause instead of being run together. The corpus has few such marks elsewhere: other passages move by up to 0.25 s either way, and john's long narration by 0.8 s, within the take-to-take spread of Piper's noise.
+
+**Piper settings (11.C)**, `--piper-variants`, 3 takes; each replaces one voice default.
+
+| Voice | Setting | Words/s of speech | Take spread s | Longest pause ms |
+|---|---|---|---|---|
+| bryce | default (noise_scale 0.667, noise_w 0.8) | 2.54 | 0.62 | 920 |
+| bryce | noise_w 0.4 | 2.57 | 0.37 | 930 |
+| bryce | noise_w 1.0 | 2.53 | 2.45 | 2170 |
+| bryce | noise_scale 0.33 / 0.9 | 2.56 / 2.56 | 0.59 / 0.74 | 910 / 920 |
+| john | default | 3.09 | 0.65 | 1040 |
+| john | noise_w 0.4 | 3.28 | 0.62 | 910 |
+| john | noise_w 1.0 | 2.96 | 1.56 | 980 |
+| john | noise_scale 0.33 / 0.9 | 3.11 / 3.07 | 1.60 / 1.80 | 1250 / 900 |
+| lessac | default | 3.54 | 0.69 | 780 |
+| lessac | noise_w 0.4 | 3.74 | 0.27 | 780 |
+| lessac | noise_w 1.0 | 3.45 | 0.50 | 790 |
+| lessac | noise_scale 0.33 / 0.9 | 3.57 / 3.54 | 0.53 / 0.92 | 780 / 790 |
+| ryan | default | 3.57 | 0.33 | 740 |
+| ryan | noise_w 0.4 | 3.76 | 0.20 | 730 |
+| ryan | noise_w 1.0 | 3.46 | 0.54 | 730 |
+| ryan | noise_scale 0.33 / 0.9 | 3.57 / 3.56 | 0.53 / 0.51 | 740 / 730 |
+
+- **`noise_w` is the setting that moves timing.** At 0.4, speech is 1 to 6 % faster and takes are more alike for every voice (spread down by 5 to 60 %). At 1.0, speech is slower and takes differ more; bryce's spread reaches 2.5 s per passage, with one 2.2 s pause, close to validation's 3 s stall limit. More noise is not safely "more natural".
+- **`noise_scale` changes no timing measure consistently**: rate is within 0.03 words/s, and spread moves either way by voice. Its effect, if any, is on timbre, which only listening can judge.
+- **Take spread is noisy at 3 takes**: the default condition measured 0.56 and 0.62 s for bryce in two runs. Differences under about 0.3 s should not be read as an effect.
+
+**Kokoro (11.B, 11.D)**, af_heart, am_michael and bf_emma, 1 take (Kokoro repeats itself exactly).
+
+- **Pause style.** `punctuation` lengthens the pause after a question by about 100 ms (dialogue passage, first gap: af_heart 260 → 360 ms, am_michael 240 → 340, bf_emma 250 → 350; questions passage: af_heart 320 → 350 and 310 → 350 ms, bf_emma 270 → 350 and 260 → 360 ms, am_michael 270 → 320 ms) and leaves the other passages unchanged.
+- **Grouping** changes only the passages the planner groups: the list (three of four items) and the dialogue (three lines). Grouped units are spoken with their neighbours as context, so their timing changes: per passage, 0.2 to 0.4 s of speech more for af_heart and am_michael and 0.4 to 0.5 s less for bf_emma, with different pauses inside the group (the planned pauses between units are unchanged). No grouped unit failed validation or was retried. Rate over the corpus moves by under 0.05 words/s. Whether grouped units sound more connected, or just different, is for the listening study; grouping stays off by default.
+
+Reproduce:
+
+```sh
+.venv/bin/python narration_eval.py --piper-respelling on,off --takes 3 --output-dir /tmp/p11-respelling
+.venv/bin/python narration_eval.py --piper-variants ";noise_w=0.4;noise_w=1.0;noise_scale=0.33;noise_scale=0.9" --takes 3 --output-dir /tmp/p11-variants
+.cache/kokoro-venv/bin/python narration_eval.py --voices "" --kokoro-dir models/kokoro --kokoro-voices af_heart,am_michael,bf_emma \
+  --sentence-pauses fixed,punctuation --kokoro-grouping off,on --takes 1 --output-dir /tmp/p11-kokoro
+```
+
+Reproduce the baseline (about 3 and 4 minutes on this machine):
 
 ```sh
 .venv/bin/python narration_eval.py --sentence-pauses fixed,punctuation --takes 3 --output-dir /tmp/narration-eval

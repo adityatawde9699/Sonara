@@ -30,9 +30,27 @@ from document import (
     extract_txt_document,
     parse_bbox_layout,
 )
-from narration import SENTENCE_PAUSE_STYLES, NarrationError, build_narration_plan
+from narration import (
+    DICTIONARY_ID_PREFIX,
+    SENTENCE_PAUSE_STYLES,
+    NarrationError,
+    build_narration_plan,
+    load_pronunciation_dictionary,
+)
 from parent_watch import start_parent_watch
-from tts_engine import KokoroEngine, PiperEngine, SynthesisStream, TtsError, kokoro_language, validate_voice_name
+from tts_engine import (
+    KOKORO_JOINS,
+    KokoroEngine,
+    KokoroSettings,
+    PiperEngine,
+    PiperSettings,
+    SynthesisStream,
+    TtsError,
+    kokoro_controls,
+    kokoro_language,
+    piper_controls,
+    validate_voice_name,
+)
 from resource_policy import get_resource_profile
 from word_timing import unit_timings
 
@@ -297,13 +315,7 @@ def read_document(args: argparse.Namespace) -> Path:
     old_manifest = _load_audio_manifest(out / "audio_chunks.json")
     data_dir = args.data_dir.expanduser().resolve()
     try:
-        plan = build_narration_plan(
-            document,
-            language=_narration_language(args),
-            expand_dates=getattr(args, "expand_dates", False),
-            expand_citations=getattr(args, "expand_citations", False),
-            voice=args.voice,
-        )
+        plan = _plan(document, args)
     except NarrationError as exc:
         raise SonaraError(f"Could not plan document narration: {exc}") from exc
     cache_dir = getattr(args, "cache_dir", None)
@@ -316,6 +328,7 @@ def read_document(args: argparse.Namespace) -> Path:
             sentence_pauses=getattr(args, "sentence_pauses", "fixed"),
             engine_name="kokoro",
             kokoro_dir=getattr(args, "kokoro_dir", Path("models/kokoro")),
+            kokoro_settings=_kokoro_settings(args),
             resource_profile=getattr(args, "resource_profile", "standard"),
             cache_dir=cache_dir,
             write_combined=write_combined,
@@ -326,6 +339,7 @@ def read_document(args: argparse.Namespace) -> Path:
             plan, args.voice, data_dir, speech,
             variation=getattr(args, "variation", "voice_default"),
             sentence_pauses=getattr(args, "sentence_pauses", "fixed"),
+            piper_settings=_piper_settings(args),
             resource_profile=getattr(args, "resource_profile", "standard"),
             cache_dir=cache_dir,
             write_combined=write_combined,
@@ -338,6 +352,69 @@ def read_document(args: argparse.Namespace) -> Path:
         _write_json_atomic(out / "audio_chunks.json", manifest)
     _cleanup_old_chunks(out, old_manifest, manifest)
     return out / "audio_chunks.json"
+
+
+def _engine_name(args: argparse.Namespace) -> str:
+    return getattr(args, "engine", "piper") or "piper"
+
+
+def _plan(document: Document, args: argparse.Namespace):
+    """The narration plan for the selected engine, voice and dictionary."""
+    dictionary_path = getattr(args, "pronunciations", None)
+    dictionary = load_pronunciation_dictionary(dictionary_path.expanduser()) if dictionary_path else ()
+    return build_narration_plan(
+        document,
+        language=_narration_language(args),
+        expand_dates=getattr(args, "expand_dates", False),
+        expand_citations=getattr(args, "expand_citations", False),
+        voice=args.voice,
+        engine=_engine_name(args),
+        pronunciation_dictionary=dictionary,
+    )
+
+
+def _piper_settings(args: argparse.Namespace) -> PiperSettings:
+    try:
+        return PiperSettings(
+            length_scale=getattr(args, "piper_length_scale", None),
+            noise_scale=getattr(args, "piper_noise_scale", None),
+            noise_w=getattr(args, "piper_noise_w", None),
+            speaker=getattr(args, "piper_speaker", None),
+        )
+    except ValueError as exc:
+        raise SonaraError(str(exc)) from exc
+
+
+def _kokoro_settings(args: argparse.Namespace) -> KokoroSettings:
+    defaults = KokoroSettings()
+    try:
+        return KokoroSettings(
+            sentence_pause_s=_or_default(getattr(args, "kokoro_sentence_pause", None), defaults.sentence_pause_s),
+            clause_pause_s=_or_default(getattr(args, "kokoro_clause_pause", None), defaults.clause_pause_s),
+            sentence_pauses=getattr(args, "sentence_pauses", "fixed") or "fixed",
+            joins=getattr(args, "kokoro_joins", None) or defaults.joins,
+            grouping=(getattr(args, "kokoro_grouping", None) or "off") == "on",
+        )
+    except ValueError as exc:
+        raise SonaraError(str(exc)) from exc
+
+
+def _or_default(value, default):
+    return default if value is None else value
+
+
+def engine_controls(args: argparse.Namespace) -> dict[str, Any]:
+    """Engine-specific settings the selected voice accepts, for the CLI and the app."""
+    if _engine_name(args) == "kokoro":
+        controls = kokoro_controls()
+    else:
+        config_path = args.data_dir.expanduser().resolve() / f"{validate_voice_name(args.voice)}.onnx.json"
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SonaraError(f"Could not read the Piper voice configuration: {exc}") from exc
+        controls = piper_controls(config)
+    return {"engine": _engine_name(args), "voice": args.voice, "controls": [control.to_dict() for control in controls]}
 
 
 def _piper_python_api_available(piper: str) -> bool:
@@ -368,13 +445,10 @@ def _voice_language(voice: str) -> str:
 def preview_document(args: argparse.Namespace) -> dict[str, Any]:
     """Return a bounded preview of planned spoken text without generating audio."""
     document = extract_document(args.document.expanduser().resolve(), getattr(args, "pdftotext", "pdftotext"))
-    plan = build_narration_plan(
-        document,
-        language=_voice_language(args.voice),
-        expand_dates=getattr(args, "expand_dates", False),
-        expand_citations=getattr(args, "expand_citations", False),
-        voice=args.voice,
-    )
+    try:
+        plan = _plan(document, args)
+    except NarrationError as exc:
+        raise SonaraError(f"Could not plan document narration: {exc}") from exc
     units = []
     for unit in plan.units[:12]:
         changes = [{
@@ -384,19 +458,28 @@ def preview_document(args: argparse.Namespace) -> dict[str, Any]:
             "matchedSourceText": change.matched_source_text,
             "sourceStart": change.source_start,
             "sourceEnd": change.source_end,
+            "origin": _change_origin(change.override_id),
         } for change in unit.applied_overrides]
         units.append({
             "order": unit.order,
             "sourceText": _preview_text(unit.source_text),
             "spokenText": _preview_text(unit.spoken_text),
+            "contentType": unit.content_type,
             "changes": changes,
         })
     return {
         "sourceName": document.source_name,
-        "language": _voice_language(args.voice),
+        "language": _narration_language(args),
+        "engine": _engine_name(args),
         "totalUnits": len(plan.units),
         "units": units,
     }
+
+
+def _change_origin(rule_id: str) -> str:
+    if rule_id.startswith(DICTIONARY_ID_PREFIX):
+        return "dictionary"
+    return "automatic" if rule_id.startswith("auto:") else "override"
 
 
 def _preview_text(value: str, limit: int = 700) -> str:
@@ -413,6 +496,8 @@ def _synthesize_plan(
     sentence_pauses: str = "fixed",
     engine_name: str = "piper",
     kokoro_dir: Path = Path("models/kokoro"),
+    kokoro_settings: KokoroSettings | None = None,
+    piper_settings: PiperSettings | None = None,
     resource_profile: str = "standard",
     cache_dir: Path | None = None,
     write_combined: bool = True,
@@ -428,11 +513,13 @@ def _synthesize_plan(
         validate_voice_name(voice)
         policy = get_resource_profile(resource_profile)
         if engine_name == "kokoro":
-            engine = KokoroEngine(kokoro_dir, voice=voice)
+            engine = KokoroEngine(kokoro_dir, voice=voice, settings=kokoro_settings)
         else:
             model_path = data_dir / f"{voice}.onnx"
             config_path = model_path.with_suffix(model_path.suffix + ".json")
-            engine = PiperEngine(model_path, config_path, variation=variation, sentence_pauses=sentence_pauses)
+            engine = PiperEngine(
+                model_path, config_path, variation=variation, sentence_pauses=sentence_pauses, settings=piper_settings,
+            )
     except (TtsError, ValueError) as exc:
         raise SonaraError(str(exc)) from exc
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -711,8 +798,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--sentence-pauses",
         choices=SENTENCE_PAUSE_STYLES,
         default="fixed",
-        help="Piper pause between sentences of a passage: one fixed pause, or longer after questions and exclamations (experimental)",
+        help="pause between sentences of a passage: one fixed pause, or longer after questions and exclamations (experimental; Piper and Kokoro)",
     )
+    read.add_argument("--pronunciations", type=Path, default=None, help="pronunciation dictionary (JSON, see docs/CONFIGURATION.md); entries apply where they occur")
+    piper = read.add_argument_group("Piper settings (replace the voice's configured values)")
+    piper.add_argument("--piper-length-scale", type=float, default=None, help="tempo before the reading speed, 0.5-2.0 (higher is slower)")
+    piper.add_argument("--piper-noise-scale", type=float, default=None, help="waveform variation, 0-1; overrides --variation")
+    piper.add_argument("--piper-noise-w", type=float, default=None, help="phoneme timing variation, 0-1; overrides --variation")
+    piper.add_argument("--piper-speaker", default=None, help="speaker name or number, for multi-speaker voices")
+    kokoro = read.add_argument_group("Kokoro settings")
+    kokoro.add_argument("--kokoro-sentence-pause", type=float, default=None, help="seconds after a sentence inside a passage (default 0.25)")
+    kokoro.add_argument("--kokoro-clause-pause", type=float, default=None, help="seconds after a comma, semicolon or colon (default 0.1)")
+    kokoro.add_argument("--kokoro-joins", choices=KOKORO_JOINS, default=None, help="how passages over 510 phonemes are joined (default batch)")
+    kokoro.add_argument("--kokoro-grouping", choices=("off", "on"), default=None,
+                        help="speak short neighbouring passages in one request (experimental; default off)")
     read.add_argument("--data-dir", type=Path, required=True, help="directory containing the reviewed Piper voice files")
     read.add_argument("--output-dir", type=Path, default=Path("sonara-reading"))
     read.add_argument("--cache-dir", type=Path, default=None, help="synthesis cache directory (default: .sonara-audio-cache inside --output-dir)")
@@ -726,6 +825,10 @@ def build_parser() -> argparse.ArgumentParser:
     read.add_argument("--expand-dates", action="store_true", help="Speak unambiguous ISO dates as words")
     read.add_argument("--expand-citations", action="store_true", help="Speak numeric bracket citations as references")
     read.add_argument("--preview", action="store_true", help="Print the spoken-text preview as JSON without synthesizing")
+    controls = sub.add_parser("controls", help="print the engine-specific settings a voice accepts, as JSON")
+    controls.add_argument("--engine", choices=("piper", "kokoro"), default="piper")
+    controls.add_argument("--voice", required=True, type=_voice_argument)
+    controls.add_argument("--data-dir", type=Path, default=Path("models/piper"), help="directory containing the Piper voice files")
     return parser
 
 
@@ -746,6 +849,9 @@ def main(argv: list[str] | None = None) -> int:
     install_sigterm_handler()
     start_parent_watch()
     try:
+        if args.command == "controls":
+            print(json.dumps(engine_controls(args), ensure_ascii=False))
+            return 0
         if args.preview:
             if not args.document.is_file():
                 raise SonaraError(f"Document does not exist or is not a file: {args.document}")

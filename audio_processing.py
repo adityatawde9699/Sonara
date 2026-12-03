@@ -8,9 +8,14 @@ different from voice to voice, and level jumps are audible when a listener
 switches voice. Every chunk is therefore trimmed to a short fixed pad,
 matched to one speech level, and given short fades so chunk edges never click.
 
-The level measure is a two-stage gated RMS over 10 ms frames (absolute gate,
-then a relative gate below the mean speech power), similar in spirit to
-EBU R128 gating but without K-weighting. It is level matching, not LUFS.
+Level is matched as loudness: the signal is K-weighted as in ITU-R BS.1770-4,
+then gated in two stages over 10 ms frames (an absolute gate, then a relative
+gate below the mean speech power). Plain RMS, the measure used before
+``finish-2``, left Kokoro about 1.2 LU quieter than Piper at the same RMS,
+because the voices differ in spectral balance (docs/BENCHMARKS.md section 8).
+BS.1770 gates over 400 ms blocks, longer than a short heading; the 10 ms
+gate works on any unit, and ``integrated_loudness_lufs`` (true BS.1770) is
+kept for measurement.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ import numpy as np
 
 
 # Part of the TTS cache key: bump when finishing changes the produced audio.
-AUDIO_FINISH_VERSION = "finish-1"
+AUDIO_FINISH_VERSION = "finish-2"
 
 _FRAME_MS = 10
 _ABSOLUTE_GATE_DBFS = -70.0
@@ -42,7 +47,12 @@ class FinishSettings:
     # frame and above the absolute floor; quieter edge frames are trimmed.
     trim_below_peak_db: float = 45.0
     trim_floor_dbfs: float = -60.0
-    target_speech_dbfs: float = -18.0
+    # K-weighted speech loudness (``speech_loudness_lufs``). Its 10 ms gate
+    # also drops the gaps between words, so it reads 1.3 to 1.9 LU (mean
+    # 1.6) above BS.1770 integrated loudness on the corpus: -18.5 here is
+    # about -20 LUFS integrated, where the Piper voices already were when
+    # matched to -18 dBFS RMS; Kokoro rises by about 1 dB.
+    target_loudness_lufs: float = -18.5
     peak_ceiling_dbfs: float = -1.0
     max_gain_db: float = 12.0
     fade_in_ms: int = 5
@@ -91,26 +101,109 @@ def trim_silence(samples: np.ndarray, sample_rate: int, settings: FinishSettings
     return samples if (start, end) == (0, len(samples)) else samples[start:end]
 
 
-def speech_level_dbfs(samples: np.ndarray, sample_rate: int) -> float | None:
-    """Return the gated speech RMS in dBFS, or None when there is no speech."""
-    rms = _frame_rms(samples, sample_rate)
-    power = rms**2
+def _gated_mean_power(power: np.ndarray) -> float | None:
+    """Two-stage gate over frame powers: absolute floor, then 10 dB below the mean."""
     power = power[power > 10 ** (_ABSOLUTE_GATE_DBFS / 10)]
     if len(power) == 0:
         return None
     relative_gate = float(np.mean(power)) * 10 ** (_RELATIVE_GATE_DB / 10)
-    gated = power[power >= relative_gate]
-    return 10.0 * float(np.log10(float(np.mean(gated))))
+    return float(np.mean(power[power >= relative_gate]))
+
+
+def speech_level_dbfs(samples: np.ndarray, sample_rate: int) -> float | None:
+    """Return the gated speech RMS in dBFS, or None when there is no speech."""
+    power = _gated_mean_power(_frame_rms(samples, sample_rate) ** 2)
+    return None if power is None else 10.0 * float(np.log10(power))
+
+
+# ── Loudness (ITU-R BS.1770-4) ────────────────────────────────────────
+#
+# K-weighting is a high shelf (+4 dB above about 1.7 kHz, the head's effect)
+# followed by a high-pass at about 38 Hz. The coefficients are derived for
+# any sample rate from the analogue prototype, as in pyloudnorm; at 48 kHz
+# they equal the coefficients printed in the standard.
+_SHELF = (3.99984385397, 0.7071752369554193, 1681.9744509555319)  # gain dB, Q, Hz
+_HIGH_PASS = (0.5003270373253953, 38.13547087613982)  # Q, Hz
+_LUFS_OFFSET = -0.691
+_BLOCK_SECONDS = 0.4
+_BLOCK_HOP_SECONDS = 0.1
+_LUFS_ABSOLUTE_GATE = -70.0
+
+
+def _k_weighting_biquads(sample_rate: int) -> tuple[tuple[tuple[float, ...], tuple[float, ...]], ...]:
+    gain_db, q, frequency = _SHELF
+    k = float(np.tan(np.pi * frequency / sample_rate))
+    vh = 10 ** (gain_db / 20)
+    vb = vh ** 0.4996667741545416
+    a0 = 1 + k / q + k * k
+    shelf = (
+        ((vh + vb * k / q + k * k) / a0, 2 * (k * k - vh) / a0, (vh - vb * k / q + k * k) / a0),
+        (1.0, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0),
+    )
+    q, frequency = _HIGH_PASS
+    k = float(np.tan(np.pi * frequency / sample_rate))
+    a0 = 1 + k / q + k * k
+    high_pass = ((1.0, -2.0, 1.0), (1.0, 2 * (k * k - 1) / a0, (1 - k / q + k * k) / a0))
+    return shelf, high_pass
+
+
+def k_weight(samples: np.ndarray, sample_rate: int) -> np.ndarray:
+    """Apply the BS.1770 K-weighting filter.
+
+    Filtered in the frequency domain (numpy has no IIR filter) with half a
+    second of zero padding, ample for the filters' impulse responses to die
+    away, so the result matches direct filtering to within rounding.
+    """
+    if len(samples) == 0:
+        return np.zeros(0, dtype=np.float64)
+    size = 1 << (len(samples) + sample_rate // 2 - 1).bit_length()
+    z = np.exp(-1j * 2 * np.pi * np.fft.rfftfreq(size))
+    response = np.ones(len(z), dtype=np.complex128)
+    for b, a in _k_weighting_biquads(sample_rate):
+        response *= (b[0] + b[1] * z + b[2] * z * z) / (a[0] + a[1] * z + a[2] * z * z)
+    return np.fft.irfft(np.fft.rfft(samples.astype(np.float64), size) * response, size)[: len(samples)]
+
+
+def integrated_loudness_lufs(samples: np.ndarray, sample_rate: int) -> float | None:
+    """BS.1770-4 integrated loudness of a mono signal, or None if under 400 ms or silent."""
+    block = round(_BLOCK_SECONDS * sample_rate)
+    hop = round(_BLOCK_HOP_SECONDS * sample_rate)
+    if len(samples) < block or block == 0:
+        return None
+    weighted = k_weight(samples, sample_rate)
+    energy = np.concatenate(([0.0], np.cumsum(weighted * weighted)))
+    starts = np.arange(1 + (len(weighted) - block) // hop) * hop
+    power = (energy[starts + block] - energy[starts]) / block
+    power = power[_LUFS_OFFSET + 10 * np.log10(np.maximum(power, 1e-20)) > _LUFS_ABSOLUTE_GATE]
+    if len(power) == 0:
+        return None
+    relative_gate = float(np.mean(power)) * 10 ** (_RELATIVE_GATE_DB / 10)
+    gated = power[power > relative_gate]
+    return _LUFS_OFFSET + 10.0 * float(np.log10(float(np.mean(gated))))
+
+
+def speech_loudness_lufs(samples: np.ndarray, sample_rate: int) -> float | None:
+    """K-weighted speech loudness with the 10 ms two-stage gate, or None without speech.
+
+    Works on units of any length. Because the 10 ms gate drops the gaps
+    between words, it reads higher than ``integrated_loudness_lufs``: by
+    1.3 to 1.9 LU on the corpus passages. Use it to match units to one
+    another, and ``integrated_loudness_lufs`` to report a result.
+    """
+    if len(samples) == 0:
+        return None
+    power = _gated_mean_power(_frame_rms(k_weight(samples, sample_rate), sample_rate) ** 2)
+    return None if power is None else _LUFS_OFFSET + 10.0 * float(np.log10(power))
 
 
 def match_level(
     samples: np.ndarray, sample_rate: int, settings: FinishSettings = DEFAULT_FINISH,
 ) -> tuple[np.ndarray, float]:
-    """Scale speech to the target gated level without exceeding the peak ceiling."""
-    level = speech_level_dbfs(samples, sample_rate)
-    if level is None:
+    """Scale speech to the target loudness without exceeding the peak ceiling."""
+    loudness = speech_loudness_lufs(samples, sample_rate)
+    if loudness is None:
         return samples, 0.0
-    gain_db = max(-settings.max_gain_db, min(settings.max_gain_db, settings.target_speech_dbfs - level))
+    gain_db = max(-settings.max_gain_db, min(settings.max_gain_db, settings.target_loudness_lufs - loudness))
     peak = float(np.max(np.abs(samples)))
     if peak > 0:
         gain_db = min(gain_db, settings.peak_ceiling_dbfs - _dbfs(peak))

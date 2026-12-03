@@ -98,7 +98,9 @@ def main() -> int:
                 request.get("noise_w_scale"),
             )
             config = SynthesisConfig(
-                length_scale=1.0 / speed,
+                speaker_id=_speaker_id(voice.config, request.get("speaker_id")),
+                # The voice's own tempo, or the requested one, at the reading speed.
+                length_scale=_length_scale(voice.config, request.get("length_scale")) / speed,
                 noise_scale=float(noise_scale) if noise_scale is not None else None,
                 noise_w_scale=float(noise_w_scale) if noise_w_scale is not None else None,
             )
@@ -128,11 +130,14 @@ def main() -> int:
                     **({"word_samples": words} if words else {}),
                 })
         except Exception as exc:
-            try:
-                output_path = Path(request.get("output_path", ""))
-                output_path.unlink(missing_ok=True)
-            except (NameError, OSError, ValueError):
-                pass
+            # A line that is not a JSON object has no output to remove; the
+            # worker must answer it and keep serving, not crash.
+            output_value = request.get("output_path") if isinstance(request, dict) else None
+            if isinstance(output_value, str) and output_value:
+                try:
+                    Path(output_value).unlink(missing_ok=True)
+                except (OSError, ValueError):
+                    pass
             _send({
                 "id": request.get("id") if isinstance(request, dict) else None,
                 "ok": False,
@@ -232,6 +237,24 @@ def _write_sentences_with_pauses(
         silence_samples = round(sample_rate * pause / 1000)
         wav_file.writeframes(bytes(silence_samples * 2))
         offset += silence_samples
+
+
+def _length_scale(config, value) -> float:
+    if value is None:
+        base = getattr(config, "length_scale", 1.0) or 1.0
+        return float(base)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0.5 <= value <= 2.0:
+        raise ValueError("length_scale must be between 0.5 and 2.0")
+    return float(value)
+
+
+def _speaker_id(config, value) -> int | None:
+    if value is None:
+        return None
+    count = int(getattr(config, "num_speakers", 1) or 1)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < count or count <= 1:
+        raise ValueError(f"speaker_id must be a speaker of this voice (it has {count})")
+    return value
 
 
 def _adjust_variation(value: float, factor: float) -> float:

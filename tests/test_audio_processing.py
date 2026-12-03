@@ -10,8 +10,11 @@ from audio_processing import (
     analyze_speech,
     apply_fades,
     finish_wav,
+    integrated_loudness_lufs,
+    k_weight,
     match_level,
     speech_level_dbfs,
+    speech_loudness_lufs,
     trim_silence,
     validate_speech,
 )
@@ -56,8 +59,17 @@ class LevelTests(unittest.TestCase):
         loud, _ = match_level(tone(500, 0.4), RATE)
         soft, gain = match_level(tone(500, 0.1), RATE)
         self.assertGreater(gain, 0)
-        self.assertAlmostEqual(speech_level_dbfs(loud, RATE), DEFAULT_FINISH.target_speech_dbfs, delta=0.2)
-        self.assertAlmostEqual(speech_level_dbfs(soft, RATE), DEFAULT_FINISH.target_speech_dbfs, delta=0.2)
+        self.assertAlmostEqual(speech_loudness_lufs(loud, RATE), DEFAULT_FINISH.target_loudness_lufs, delta=0.2)
+        self.assertAlmostEqual(speech_loudness_lufs(soft, RATE), DEFAULT_FINISH.target_loudness_lufs, delta=0.2)
+
+    def test_matching_is_by_loudness_not_rms(self):
+        # Equal RMS, but the ear (and K-weighting) hears 3 kHz as louder
+        # than 200 Hz, so the bright tone ends up at a lower RMS.
+        bright = (0.1 * np.sin(2 * np.pi * 3000 * np.arange(RATE // 2) / RATE)).astype(np.float32)
+        dull, _ = match_level(tone(500, 0.1), RATE)
+        bright, _ = match_level(bright, RATE)
+        self.assertAlmostEqual(speech_loudness_lufs(dull, RATE), speech_loudness_lufs(bright, RATE), delta=0.1)
+        self.assertGreater(speech_level_dbfs(dull, RATE) - speech_level_dbfs(bright, RATE), 2.5)
 
     def test_gain_respects_the_peak_ceiling_and_the_gain_limit(self):
         # A sparse click train has a low RMS but high peaks.
@@ -67,6 +79,42 @@ class LevelTests(unittest.TestCase):
         self.assertLessEqual(float(np.max(np.abs(boosted))), 10 ** (DEFAULT_FINISH.peak_ceiling_dbfs / 20) + 1e-4)
         _, gain = match_level(tone(500, 0.001), RATE)
         self.assertLessEqual(gain, DEFAULT_FINISH.max_gain_db)
+
+
+class LoudnessTests(unittest.TestCase):
+    def sine(self, frequency: float, rate: int, seconds: float = 5.0, amplitude: float = 1.0) -> np.ndarray:
+        return amplitude * np.sin(2 * np.pi * frequency * np.arange(round(rate * seconds)) / rate)
+
+    def test_reference_tone_reads_as_bs1770_requires(self):
+        # BS.1770-4: a 997 Hz sine at 0 dBFS in one channel reads -3.01 LUFS.
+        self.assertAlmostEqual(integrated_loudness_lufs(self.sine(997, 48000), 48000), -3.01, delta=0.01)
+        # -20 dBFS reads 20 LU lower, at the sample rates the engines use.
+        for rate in (22050, 24000):
+            reading = integrated_loudness_lufs(self.sine(997, rate, amplitude=0.1), rate)
+            self.assertAlmostEqual(reading, -23.01, delta=0.1, msg=rate)
+
+    def test_k_weighting_shapes_the_spectrum(self):
+        def gain_db(frequency: float) -> float:
+            x = self.sine(frequency, 48000, 1.0)
+            y = k_weight(x, 48000)[4800:-4800]
+            return 10 * np.log10(np.mean(y**2) / np.mean(x[4800:-4800] ** 2))
+
+        self.assertAlmostEqual(gain_db(1000), 0.7, delta=0.2)
+        self.assertAlmostEqual(gain_db(10000), 4.0, delta=0.2)
+        self.assertLess(gain_db(20), -8.0)
+
+    def test_gates_ignore_silence_and_short_or_silent_input(self):
+        speech = self.sine(500, RATE, 10.0, 0.1)
+        padded = np.concatenate([np.zeros(RATE * 5), speech, np.zeros(RATE * 5)])
+        # Silent blocks are gated out; the few 400 ms blocks that straddle
+        # the tone's edges are not, as the standard specifies.
+        self.assertAlmostEqual(integrated_loudness_lufs(padded, RATE), integrated_loudness_lufs(speech, RATE), delta=0.3)
+        self.assertAlmostEqual(speech_loudness_lufs(padded, RATE), speech_loudness_lufs(speech, RATE), delta=0.1)
+        self.assertIsNone(integrated_loudness_lufs(speech[: RATE // 4], RATE))
+        self.assertIsNotNone(speech_loudness_lufs(speech[: RATE // 4], RATE))
+        self.assertIsNone(integrated_loudness_lufs(np.zeros(RATE), RATE))
+        self.assertIsNone(speech_loudness_lufs(np.zeros(RATE), RATE))
+        self.assertIsNone(speech_loudness_lufs(np.zeros(0), RATE))
 
 
 class FadeAndFileTests(unittest.TestCase):
@@ -92,7 +140,7 @@ class FadeAndFileTests(unittest.TestCase):
             self.assertEqual(sorted(item.name for item in Path(directory).iterdir()), ["chunk.wav"])
         self.assertGreater(gain, 0)
         self.assertLess(frames / RATE, 0.5)
-        self.assertAlmostEqual(speech_level_dbfs(result, RATE), DEFAULT_FINISH.target_speech_dbfs, delta=0.3)
+        self.assertAlmostEqual(speech_loudness_lufs(result, RATE), DEFAULT_FINISH.target_loudness_lufs, delta=0.3)
 
     def test_finish_wav_rejects_stereo(self):
         with tempfile.TemporaryDirectory() as directory:

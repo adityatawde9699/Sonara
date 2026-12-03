@@ -91,24 +91,40 @@ class ListeningEvaluationTests(unittest.TestCase):
             "Citation and date",
         }.issubset(names))
 
-    def test_rms_level_matching_respects_peak_ceiling(self):
+    def _write(self, path: Path, samples) -> None:
+        with wave.open(str(path), "wb") as output:
+            output.setnchannels(1)
+            output.setsampwidth(2)
+            output.setframerate(22050)
+            output.writeframes(struct.pack(f"<{len(samples)}h", *samples))
+
+    def test_loudness_matching_reaches_the_target_and_ignores_pauses(self):
+        from audio_processing import integrated_loudness_lufs, read_mono_pcm16
+
+        tone = [round(1000 * math.sin(index * 0.1)) for index in range(22050 * 8)]
+        with tempfile.TemporaryDirectory() as temp:
+            plain, paused = Path(temp) / "plain.wav", Path(temp) / "paused.wav"
+            self._write(plain, tone)
+            # The same speech with as much silence again: a whole-clip RMS
+            # match would boost it by 3 dB.
+            self._write(paused, [0] * 22050 * 4 + tone + [0] * 22050 * 4)
+            gains = [loudness_match_wav(path)[0] for path in (plain, paused)]
+            for path in (plain, paused):
+                self.assertAlmostEqual(integrated_loudness_lufs(*read_mono_pcm16(path)), -23.0, delta=0.3)
+        self.assertAlmostEqual(gains[0], gains[1], delta=0.5)
+
+    def test_loudness_matching_respects_peak_ceiling(self):
+        # A sparse click train: quiet by loudness, but with full-scale peaks.
+        samples = [0] * 22050
+        samples[::4000] = [30000] * len(samples[::4000])
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "sample.wav"
-            samples = [round(1000 * math.sin(index * 0.1)) for index in range(2000)]
-            with wave.open(str(path), "wb") as output:
-                output.setnchannels(1)
-                output.setsampwidth(2)
-                output.setframerate(22050)
-                output.writeframes(struct.pack(f"<{len(samples)}h", *samples))
-
-            loudness_match_wav(path)
-
+            self._write(path, samples)
+            _, loudness = loudness_match_wav(path)
             with wave.open(str(path), "rb") as matched:
                 result = struct.unpack(f"<{matched.getnframes()}h", matched.readframes(matched.getnframes()))
-            rms_dbfs = 20 * math.log10(math.sqrt(sum(value * value for value in result) / len(result)) / 32768)
-            peak_dbfs = 20 * math.log10(max(abs(value) for value in result) / 32767)
-            self.assertAlmostEqual(rms_dbfs, -20.0, delta=0.1)
-            self.assertLessEqual(peak_dbfs, -1.0)
+        self.assertLessEqual(20 * math.log10(max(abs(value) for value in result) / 32767), -1.0 + 1e-3)
+        self.assertLess(loudness, -23.0)
 
 
 class ListeningPackTests(unittest.TestCase):

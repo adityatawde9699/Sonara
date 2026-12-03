@@ -7,6 +7,9 @@
 const COMMANDS: &[&str] = &[
     "pick_document",
     "preview_narration",
+    "get_pronunciations",
+    "save_pronunciations",
+    "engine_controls",
     "current_session",
     "streaming_session",
     "start_reading",

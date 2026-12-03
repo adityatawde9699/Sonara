@@ -94,9 +94,16 @@ describe("Tauri bindings", () => {
     await previewNarration("en_US-ryan-medium", true, false);
     expect(mockInvoke).toHaveBeenCalledWith("preview_narration", {
       voice: "en_US-ryan-medium",
+      engine: "piper",
       expandDates: true,
       expandCitations: false,
     });
+    // Engine settings travel only for their own engine, under their IPC names.
+    await startReading("af_heart", undefined, false, false, "kokoro", "standard", { sentence_pause: 0.4, noise_w: 0.3 });
+    expect(mockInvoke).toHaveBeenCalledWith("start_reading", expect.objectContaining({
+      engine: "kokoro",
+      engineSettings: { kokoroSentencePause: 0.4 },
+    }));
     expect(await cancelReading()).toBe(true);
     expect(await currentSession()).toBeNull();
     expect(await loadProgress("hash123")).toEqual({ segment: 2, offsetSeconds: 5 });

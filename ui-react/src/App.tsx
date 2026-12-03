@@ -433,6 +433,8 @@ export default function App() {
         onExpandDatesChange={sonara.setExpandDates}
         expandCitations={sonara.expandCitations}
         onExpandCitationsChange={sonara.setExpandCitations}
+        engineSettings={sonara.engineSettings}
+        onEngineSettingChange={(name, value) => sonara.setEngineSetting(sonara.speechEngine, name, value)}
       />
 
       <NarrationPreviewModal

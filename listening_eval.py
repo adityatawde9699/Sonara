@@ -29,6 +29,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
 
+import numpy as np
+
+from audio_processing import float_to_pcm16, integrated_loudness_lufs, pcm16_to_float
 from benchmark import BENCHMARK_PASSAGES, make_benchmark_document
 from narration import build_narration_plan
 from narration_corpus import CORPUS_VERSION, NARRATION_CORPUS, corpus_document
@@ -38,11 +41,13 @@ from tts_engine import KokoroEngine, PiperEngine, SpeechEngine, SynthesisStream,
 
 VARIATIONS = ("voice_default", "less", "more")
 BASELINE_CONDITION = "piper:voice_default"
-TARGET_RMS_DBFS = -20.0
+# EBU R128 programme loudness; the headroom keeps the peak ceiling from
+# limiting all but the most peaky clips.
+TARGET_LOUDNESS_LUFS = -23.0
 PEAK_LIMIT_DBFS = -1.0
 RATING_FIELDS = ("naturalness_1_to_5", "intelligibility_1_to_5")
 BLIND_FIELDS = ["comparison_group", "clip_id", "naturalness_1_to_5", "intelligibility_1_to_5", "preferred_in_group", "notes"]
-KEY_FIELDS = ["clip_id", "comparison_group", "passage", "condition", "engine", "voice", "variation", "normalization", "rms_gain_db"]
+KEY_FIELDS = ["clip_id", "comparison_group", "passage", "condition", "engine", "voice", "variation", "normalization", "gain_db", "loudness_lufs"]
 
 
 @dataclass(frozen=True)
@@ -123,37 +128,35 @@ def _write_sample(engine: SpeechEngine, plan, destination: Path) -> None:
 def loudness_match_wav(
     path: Path,
     *,
-    target_rms_dbfs: float = TARGET_RMS_DBFS,
+    target_lufs: float = TARGET_LOUDNESS_LUFS,
     peak_limit_dbfs: float = PEAK_LIMIT_DBFS,
-) -> float:
-    """RMS-match mono 16-bit PCM and cap peaks; returns applied gain in dB."""
+) -> tuple[float, float | None]:
+    """Match mono 16-bit PCM to a BS.1770 integrated loudness, capping peaks.
+
+    Returns the applied gain in dB and the clip's loudness afterwards, which
+    is below the target only when the peak ceiling limited the gain.
+    """
     with wave.open(str(path), "rb") as source:
         if source.getcomptype() != "NONE" or source.getnchannels() != 1 or source.getsampwidth() != 2:
             raise ValueError("Listening samples must be uncompressed mono 16-bit PCM WAV.")
         sample_rate = source.getframerate()
-        samples = list(struct.iter_unpack("<h", source.readframes(source.getnframes())))
-    values = [sample[0] for sample in samples]
-    if not values:
+        samples = pcm16_to_float(source.readframes(source.getnframes()))
+    if len(samples) == 0:
         raise ValueError("Cannot loudness-match an empty WAV.")
-    rms = math.sqrt(sum(value * value for value in values) / len(values))
-    if rms == 0:
-        gain_db = 0.0
-    else:
-        desired_rms = 32768 * (10 ** (target_rms_dbfs / 20))
-        peak_limit = 32767 * (10 ** (peak_limit_dbfs / 20))
-        target_gain = desired_rms / rms
-        observed_peak = max(abs(value) for value in values)
-        peak_gain = peak_limit / observed_peak if observed_peak else target_gain
-        gain = min(target_gain, peak_gain)
-        gain_db = 20 * math.log10(gain) if gain > 0 else 0.0
-        values = [max(-32768, min(32767, round(value * gain))) for value in values]
-
+    loudness = integrated_loudness_lufs(samples, sample_rate)
+    gain_db = 0.0
+    if loudness is not None:
+        gain_db = target_lufs - loudness
+        peak = float(np.max(np.abs(samples)))
+        if peak > 0:
+            gain_db = min(gain_db, peak_limit_dbfs - 20 * math.log10(peak))
+        samples = samples * np.float32(10 ** (gain_db / 20))
     with wave.open(str(path), "wb") as output:
         output.setnchannels(1)
         output.setsampwidth(2)
         output.setframerate(sample_rate)
-        output.writeframes(struct.pack(f"<{len(values)}h", *values))
-    return gain_db
+        output.writeframes(float_to_pcm16(samples))
+    return gain_db, (None if loudness is None else loudness + gain_db)
 
 
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, object]]) -> None:
@@ -197,16 +200,20 @@ def create_listening_pack(
         try:
             for group_index, (passage_name, document) in enumerate(passages, start=1):
                 for repeat in range(1, repeats + 1):
+                    # Plan as the app does: the voice sets pause timing and
+                    # the engine its text preparation.
                     plan = build_narration_plan(
                         document(),
                         language=condition.language,
                         expand_dates=expand_dates,
                         expand_citations=expand_citations,
+                        voice=condition.voice,
+                        engine=condition.engine,
                     )
                     clip_id = f"clip-{rng.getrandbits(48):012x}"
                     clip_path = clips_dir / f"{clip_id}.wav"
                     _write_sample(engine, plan, clip_path)
-                    gain_db = loudness_match_wav(clip_path)
+                    gain_db, loudness = loudness_match_wav(clip_path)
                     group_id = f"prompt-{group_index:02d}" + (f"-take-{repeat:02d}" if repeats > 1 else "")
                     key_rows.append({
                         "clip_id": clip_id,
@@ -217,7 +224,8 @@ def create_listening_pack(
                         "voice": condition.voice,
                         "variation": condition.variation,
                         "normalization": "english_rules_on",
-                        "rms_gain_db": round(gain_db, 2),
+                        "gain_db": round(gain_db, 2),
+                        "loudness_lufs": "" if loudness is None else round(loudness, 2),
                     })
                     rating_rows.append({
                         "comparison_group": group_id,
@@ -239,7 +247,7 @@ def create_listening_pack(
         "Each listener fills in their own copy of blind-ratings.csv and returns it under a pseudonymous file name, such as listener-07.csv.\n"
         "Compare clips with the same comparison_group. Rate naturalness and intelligibility from 1 (poor) to 5 (excellent).\n"
         "Mark one preferred clip per group with an x in preferred_in_group. Use consistent headphones and playback volume.\n"
-        "Samples are RMS matched to a -20 dBFS target with a -1 dBFS peak ceiling. This is level matching, not LUFS normalization.\n"
+        "Samples are loudness matched to -23 LUFS (ITU-R BS.1770-4 integrated loudness) with a -1 dBFS sample-peak ceiling.\n"
         "Engines may differ in sample rate (Piper 22.05 kHz, Kokoro 24 kHz); that difference is part of what is compared.\n"
         "The ratings are subjective evidence; they do not replace a latency or intelligibility measurement.\n",
         encoding="utf-8",
@@ -257,7 +265,7 @@ def create_listening_pack(
         "repeats_per_condition": repeats,
         "random_seed": seed,
         "normalization": {"expand_dates": expand_dates, "expand_citations": expand_citations},
-        "level_match": {"method": "whole-clip RMS with peak ceiling", "target_dbfs": TARGET_RMS_DBFS, "peak_limit_dbfs": PEAK_LIMIT_DBFS},
+        "level_match": {"method": "BS.1770-4 integrated loudness with sample-peak ceiling", "target_lufs": TARGET_LOUDNESS_LUFS, "peak_limit_dbfs": PEAK_LIMIT_DBFS},
         "runtime": {"platform": platform.platform(), "python": sys.version.split()[0]},
         "rating_count": len(rating_rows),
     }
