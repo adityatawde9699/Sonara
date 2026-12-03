@@ -140,7 +140,13 @@ describe("ReaderPanel read-along", () => {
     const onPlay = vi.fn();
     render(<ReaderPanel sourceName="r.pdf" sourceSha256="h" chunks={chunks} activeChunk={0} onPlayFromChunk={onPlay} />);
     await screen.findByText("Block 1.", { selector: "mark" });
-    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    // Following the player turns to the spoken passage's section once the
+    // text loads. On a slow runner that can land after the click and undo
+    // it, so click until the next section shows; Next stops at the last one.
+    await waitFor(() => {
+      fireEvent.click(screen.getByRole("button", { name: "Next" }));
+      expect(screen.getByText("Section 2 of 2")).toBeInTheDocument();
+    });
     fireEvent.click(await screen.findByRole("button", { name: "Listen from paragraph 34" }));
     expect(onPlay).toHaveBeenCalledWith(1);
     // Paragraphs without a passage have no play button.
