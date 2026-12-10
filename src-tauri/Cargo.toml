@@ -12,13 +12,13 @@ tauri-build = { version = "=2.5.6", features = [] }
 
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 libc = "=0.2.191"
-getrandom = "=0.4.2"
+getrandom = "=0.4.4"
 tauri = { version = "=2.10.3", features = ["tray-icon", "image-png"] }
 # Desktop integration (src/desktop.rs). Versions are the newest that support
 # Tauri 2.10; later releases require Tauri 2.12.
-tauri-plugin-notification = "=2.3.3"
+tauri-plugin-notification = "=2.4.0"
 tauri-plugin-single-instance = "=2.4.5"
 # Assistant API keys in the OS credential store (src/secrets.rs): Keychain,
 # Windows Credential Manager, or the Secret Service over pure-Rust D-Bus.
@@ -35,7 +35,7 @@ zbus = { version = "=5.19.0", default-features = false, features = ["blocking-ap
 
 [target.'cfg(windows)'.dependencies]
 # Job Objects keep each worker's process tree together (src/process_tree.rs).
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [profile.release]
 panic = "abort"
