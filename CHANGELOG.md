@@ -2,6 +2,12 @@
 
 This file records notable user-facing changes. The `v1.0.0` GitHub release exists but has no installer assets. Historical implementation notes and validation evidence remain in `docs/TESTING.md` and `docs/ROADMAP.md`.
 
+## Unreleased
+
+### Fixed
+
+- In the Linux AppImage, Import document did nothing. The AppImage puts its own libraries first on the library path, and the file dialog (Zenity) inherited that path and crashed as it started; Sonara took the crash for a cancelled dialog. File dialogs now start with the desktop's own environment, and a dialog that fails is reported as an error instead of a cancel. The same applied to choosing a model file or `llama-server`. The `.deb` and macOS builds were not affected.
+
 ## v2.2.2 - 2026-12-04
 
 No v2.2.1 was released.
