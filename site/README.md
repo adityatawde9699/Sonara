@@ -42,11 +42,12 @@ Before changing a product claim, verify it against the desktop implementation an
 - `assets/sonara-mark.svg` is the inline-independent brand mark used in the page.
 - `assets/favicon.svg` is the browser icon.
 - `assets/og-card.svg` is the social preview illustration.
-- `assets/images/sonara-reader.webp` is a capture of the Sonara 2.2.0 reading view, the same capture as `Screenshots/reader.png`, used by the hero in both site themes. `sonara-reader-mobile.webp` crops it to the reading column for narrow screens, and `sonara-player.webp` crops it to the player bar. The text shown is William Strunk Jr.'s *The Elements of Style* (1918, public domain).
+- `assets/images/sonara-reader.webp` is a capture of the Sonara 2.2.0 reading view, the same capture as `Screenshots/reader.png`. `sonara-reader-mobile.webp` crops it to the reading column for narrow screens, and `sonara-player.webp` crops it to the player bar. The text shown is William Strunk Jr.'s *The Elements of Style* (1918, public domain).
+- `assets/images/sonara-pdf-page.webp`, `sonara-library.webp` and `sonara-settings.webp` are WebP conversions of `Screenshots/pdf-page.png`, `library.png` and `settings.png`, shown by the hero's screen tabs. The PDF page is Arthur Conan Doyle's *A Scandal in Bohemia* (public domain).
 - `assets/fonts/` holds the Latin subsets of Inter and Newsreader, both under the SIL Open Font License (texts alongside).
 
 Replace or add optimized assets under `assets/`. Update the relative references in `index.html` and preserve image dimensions (or specify `width` and `height`) to avoid layout shifts. The home screenshot is an authentic application capture; the additional reader and workflow fragments are illustrative website visuals, not screenshots.
 
-## Theme and interactions
+## Look and interactions
 
-The site has no runtime package dependencies. Theme preference is stored in browser `localStorage` when available and otherwise follows the system preference. The mobile navigation, spoken-text sample tabs, and release download selector are implemented in `scripts/main.js`; platform and asset mapping helpers are in `scripts/downloads.mjs`. Run the helper tests with `node --test site/scripts/downloads.test.mjs`. Theme behavior is in `scripts/theme.js`.
+The page has one fixed look: a dark hero that warms into cream, cream sections with rounded cards, and one dark privacy band. There is no theme toggle. The page has no runtime package dependencies. The mobile navigation, the hero's screen tabs, the spoken-text sample tabs (each tab list switches only its own panels) and the release download selector are in `scripts/main.js`; platform and asset mapping helpers are in `scripts/downloads.mjs`. Run the helper tests with `node --test site/scripts/downloads.test.mjs`.
